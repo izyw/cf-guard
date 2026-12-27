@@ -1,0 +1,28 @@
+[Unit]
+Description=cf-guard web settings panel (loopback only)
+Documentation=https://github.com/izyw/cf-guard
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+Environment=CF_GUARD_PUBLIC_ORIGIN=https://guard.example.com
+EnvironmentFile=-/etc/cf-guard/web.env
+ExecStart=/usr/bin/env python3 /opt/cf-guard/cf_guard_web.py --config /etc/cf-guard/config.toml --state-dir /var/lib/cf-guard --html /opt/cf-guard/web/index.html --host 127.0.0.1 --port 8790 --public-origin ${CF_GUARD_PUBLIC_ORIGIN}
+Restart=on-failure
+RestartSec=3
+
+# Hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/etc/cf-guard
+ReadOnlyPaths=/opt/cf-guard /var/lib/cf-guard
+CapabilityBoundingSet=
+LockPersonality=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

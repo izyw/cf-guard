@@ -1,0 +1,37 @@
+# cf-guard 配置（/etc/cf-guard/config.toml，权限 600）
+# 说明：dry_run=true 时只记录 WOULD 决策，不会修改 Cloudflare。
+
+[cloudflare]
+zone_id = "0123456789abcdef0123456789abcdef"
+# 600 权限的凭据文件；支持 api_token=...（推荐 scoped token）
+# 或 dns_cloudflare_email + dns_cloudflare_api_key（兼容现有 certbot 凭据）
+credentials_file = "/etc/cf-guard/cloudflare.ini"
+
+[guard]
+# true = 只观察/告警；false = 触发时自动 PATCH Cloudflare
+dry_run = true
+
+# 触发 Under Attack Mode 时是否自动开启 Bot Fight Mode（会同时开 enable_js）
+auto_bot_fight_mode = true
+
+# 观测窗口与基线
+window_minutes = 5
+baseline_minutes = 60
+
+# 触发：近 window 分钟到达源站的请求（非缓存 hit/stale）
+min_origin_requests = 120
+origin_multiplier = 5.0
+
+# 触发：近 window 分钟 5xx 请求
+min_error_requests = 10
+error_ratio = 0.2
+
+# 连续满足多少次（每分钟检查一次）才启用；启用后至少保持多久
+sustain_checks = 3
+normal_checks = 5
+min_uam_minutes = 10
+
+# 检测到人为切换 UAM/安全级别后，暂停自动动作多久（分钟）
+manual_override_cooldown_minutes = 120
+
+state_dir = "/var/lib/cf-guard"

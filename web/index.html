@@ -1,0 +1,913 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="dark">
+<title>Cloudflare 攻击守护 · cf-guard</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #060a12;
+    --card: rgba(15, 23, 40, .78);
+    --card-2: rgba(20, 31, 52, .58);
+    --line: rgba(148, 163, 184, .15);
+    --line-strong: rgba(125, 170, 255, .3);
+    --text: #e9effc;
+    --muted: #91a3c0;
+    --dim: #64758f;
+    --blue: #5b9dff;
+    --cyan: #62e0e6;
+    --green: #42d99a;
+    --amber: #f2c15c;
+    --red: #ff7d86;
+    --radius: 18px;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    color: var(--text);
+    font: 14px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    background:
+      radial-gradient(900px 520px at 8% -8%, rgba(52, 116, 255, .22), transparent 62%),
+      radial-gradient(760px 480px at 98% 6%, rgba(28, 200, 214, .12), transparent 58%),
+      radial-gradient(800px 620px at 50% 108%, rgba(70, 85, 255, .12), transparent 60%),
+      var(--bg);
+    background-attachment: fixed;
+  }
+  body::before {
+    content: "";
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    opacity: .35;
+    background-image:
+      linear-gradient(rgba(125, 160, 220, .045) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(125, 160, 220, .045) 1px, transparent 1px);
+    background-size: 48px 48px;
+    mask-image: linear-gradient(180deg, rgba(0,0,0,.85), transparent 72%);
+    -webkit-mask-image: linear-gradient(180deg, rgba(0,0,0,.85), transparent 72%);
+  }
+  .shell { position: relative; max-width: 1120px; margin: 0 auto; padding: 28px 20px 52px; }
+
+  /* top bar */
+  .topbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 22px; flex-wrap: wrap; }
+  .brand { display: flex; align-items: center; gap: 14px; min-width: 0; }
+  .logo {
+    width: 46px; height: 46px; border-radius: 14px; flex: 0 0 auto;
+    display: grid; place-items: center;
+    background: linear-gradient(145deg, rgba(91,157,255,.26), rgba(98,224,230,.1));
+    border: 1px solid rgba(125, 180, 255, .32);
+    box-shadow: 0 10px 30px rgba(46, 111, 255, .22), inset 0 1px 0 rgba(255,255,255,.14);
+  }
+  .logo svg { width: 25px; height: 25px; display: block; }
+  .brand h1 { margin: 0; font-size: 20px; line-height: 1.25; letter-spacing: .01em; font-weight: 680; }
+  .brand p { margin: 3px 0 0; font-size: 12.5px; color: var(--muted); }
+  .top-actions { display: flex; align-items: center; gap: 10px; }
+  .conn {
+    display: inline-flex; align-items: center; gap: 7px;
+    padding: 6px 11px; border-radius: 999px; font-size: 12px; color: #b7f5d8;
+    background: rgba(66, 217, 154, .08); border: 1px solid rgba(66, 217, 154, .2);
+  }
+  .conn i { width: 7px; height: 7px; border-radius: 50%; background: var(--green); box-shadow: 0 0 0 3px rgba(66,217,154,.15); }
+  .conn.down { color: #ffc2c6; background: rgba(255,125,134,.08); border-color: rgba(255,125,134,.25); }
+  .conn.down i { background: var(--red); box-shadow: 0 0 0 3px rgba(255,125,134,.15); }
+
+  /* base cards */
+  .card {
+    background: linear-gradient(180deg, rgba(20, 31, 52, .72), rgba(12, 19, 34, .82));
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    box-shadow: 0 16px 48px rgba(0, 0, 0, .24), inset 0 1px 0 rgba(255, 255, 255, .035);
+  }
+  .eyebrow { font-size: 11.5px; letter-spacing: .11em; text-transform: uppercase; color: var(--dim); font-weight: 700; }
+
+  /* hero */
+  .hero {
+    position: relative; overflow: hidden;
+    display: flex; align-items: center; justify-content: space-between; gap: 24px;
+    padding: 24px 26px; margin-bottom: 16px;
+  }
+  .hero::after {
+    content: ""; position: absolute; right: -120px; top: -150px; width: 360px; height: 360px;
+    border-radius: 50%; background: radial-gradient(circle, rgba(91,157,255,.26), transparent 66%);
+    pointer-events: none;
+  }
+  .hero-copy { position: relative; z-index: 1; min-width: 0; }
+  .hero-title-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; margin: 8px 0 8px; }
+  .hero-title { font-size: 28px; line-height: 1.16; letter-spacing: -.02em; font-weight: 720; }
+  .hero-hint { margin: 0; color: var(--muted); font-size: 13px; max-width: 650px; }
+  .hero-meta { display: flex; flex-wrap: wrap; gap: 8px 18px; margin-top: 15px; color: var(--dim); font-size: 12.5px; }
+  .hero-meta b { color: #b9c8e0; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .hero-side {
+    position: relative; z-index: 1;
+    display: flex; align-items: center; gap: 14px; flex: 0 0 auto;
+    padding: 13px 15px 13px 16px; border-radius: 14px;
+    background: rgba(6, 11, 22, .42); border: 1px solid var(--line);
+  }
+  .hero-side-title { font-size: 12px; color: var(--muted); margin-bottom: 3px; }
+  .hero-side-state { font-size: 13.5px; font-weight: 650; }
+  .hero-side-state.on { color: #9cf3c9; }
+  .hero-side-state.off { color: #ffd48c; }
+
+  /* pills */
+  .badge {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 3.5px 9px; border-radius: 999px; font-size: 11.5px; font-weight: 650;
+    border: 1px solid transparent; white-space: nowrap;
+  }
+  .badge::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
+  .badge.green { color: #91f1c3; background: rgba(66,217,154,.1); border-color: rgba(66,217,154,.26); }
+  .badge.blue { color: #a8d0ff; background: rgba(91,157,255,.12); border-color: rgba(91,157,255,.3); }
+  .badge.amber { color: #ffe0a6; background: rgba(242,193,92,.1); border-color: rgba(242,193,92,.28); }
+  .badge.red { color: #ffc2c5; background: rgba(255,125,134,.11); border-color: rgba(255,125,134,.28); }
+  .badge.neutral { color: #aebcd2; background: rgba(148,163,184,.09); border-color: rgba(148,163,184,.18); }
+
+  /* stat cards */
+  .stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 16px; }
+  .stat { padding: 16px 17px 15px; min-width: 0; }
+  .stat-head { display: flex; align-items: center; gap: 9px; color: var(--muted); font-size: 12px; margin-bottom: 10px; }
+  .stat-icon {
+    width: 27px; height: 27px; flex: 0 0 auto; border-radius: 8px; display: grid; place-items: center;
+    background: rgba(125, 170, 255, .1); border: 1px solid rgba(125, 170, 255, .16); color: #9fc6ff;
+  }
+  .stat-icon svg { width: 15px; height: 15px; display: block; }
+  .stat-value-row { display: flex; align-items: baseline; flex-wrap: wrap; gap: 7px 9px; }
+  .stat-value { font-size: 23px; line-height: 1.15; font-weight: 700; letter-spacing: -.01em; font-variant-numeric: tabular-nums; }
+  .stat-note { margin: 7px 0 0; font-size: 12px; color: var(--dim); min-height: 18px; }
+  .meter { height: 5px; border-radius: 999px; background: rgba(255,255,255,.07); overflow: hidden; margin-top: 10px; }
+  .meter > i { display: block; height: 100%; width: 0; border-radius: inherit; background: linear-gradient(90deg, var(--blue), var(--cyan)); transition: width .35s ease; }
+  .meter.warm > i { background: linear-gradient(90deg, #f3be55, #ff8d72); }
+
+  .notice {
+    display: flex; align-items: flex-start; gap: 11px;
+    padding: 12px 15px; border-radius: 14px; margin-bottom: 16px; font-size: 12.8px; line-height: 1.6;
+    border: 1px solid var(--line); background: rgba(15, 23, 40, .55); color: #c5d2e7;
+  }
+  .notice .dot { flex: 0 0 auto; width: 8px; height: 8px; border-radius: 50%; margin-top: 6px; background: var(--blue); box-shadow: 0 0 0 4px rgba(91,157,255,.12); }
+  .notice.green { border-color: rgba(66,217,154,.18); background: rgba(24, 60, 48, .24); color: #c4f3de; }
+  .notice.green .dot { background: var(--green); box-shadow: 0 0 0 4px rgba(66,217,154,.12); }
+  .notice.amber { border-color: rgba(242,193,92,.2); background: rgba(74, 56, 22, .22); color: #f4dcae; }
+  .notice.amber .dot { background: var(--amber); box-shadow: 0 0 0 4px rgba(242,193,92,.12); }
+  .notice.blue { border-color: rgba(91,157,255,.2); background: rgba(25, 44, 82, .26); color: #c9ddff; }
+
+  /* settings */
+  .settings { padding: 20px 22px 22px; margin-bottom: 14px; }
+  .section-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; margin-bottom: 15px; }
+  .section-head h2 { margin: 0; font-size: 16px; font-weight: 670; letter-spacing: .01em; }
+  .section-head p { margin: 4px 0 0; font-size: 12.5px; color: var(--muted); }
+  .section-tag { font: 10.5px/1 var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--dim); border: 1px solid var(--line); padding: 6px 8px; border-radius: 7px; flex: 0 0 auto; }
+  .controls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 11px 14px; }
+  .control {
+    padding: 12px 14px 10px; border-radius: 13px;
+    background: rgba(255, 255, 255, .022); border: 1px solid rgba(148, 163, 184, .1);
+    transition: border-color .2s ease, background .2s ease;
+  }
+  .control:focus-within { border-color: rgba(125, 170, 255, .35); background: rgba(91, 157, 255, .035); }
+  .control-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 9px; }
+  .control-head label { font-size: 13px; color: #cfdaec; cursor: pointer; }
+  .value-box { display: inline-flex; align-items: center; gap: 6px; flex: 0 0 auto; }
+  .value-box input[type=number] {
+    width: 88px; padding: 5px 8px; text-align: right; color: #f2f6ff; font: inherit;
+    font-size: 13px; font-weight: 650; font-variant-numeric: tabular-nums;
+    background: rgba(4, 9, 18, .65); border: 1px solid rgba(148, 163, 184, .2); border-radius: 8px;
+    outline: none; transition: border-color .2s ease, box-shadow .2s ease;
+  }
+  .value-box input[type=number]:focus { border-color: rgba(112, 168, 255, .75); box-shadow: 0 0 0 3px rgba(91, 157, 255, .13); }
+  .value-box .unit { font-size: 11.5px; color: var(--dim); min-width: 22px; }
+  input[type=range] {
+    -webkit-appearance: none; appearance: none; width: 100%; height: 5px; border-radius: 999px; margin: 6px 0 3px;
+    background: linear-gradient(90deg, var(--blue) 0%, var(--cyan) var(--fill, 50%), rgba(148,163,184,.16) var(--fill, 50%));
+    outline: none; cursor: pointer;
+  }
+  input[type=range]::-webkit-slider-thumb {
+    -webkit-appearance: none; appearance: none; width: 15px; height: 15px; border-radius: 50%;
+    background: #f5f9ff; border: 3px solid #4d90f5; cursor: grab;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, .35);
+    transition: transform .15s ease, box-shadow .15s ease;
+  }
+  input[type=range]::-webkit-slider-thumb:hover { transform: scale(1.1); box-shadow: 0 0 0 4px rgba(91,157,255,.16), 0 2px 8px rgba(0,0,0,.35); }
+  input[type=range]::-moz-range-thumb {
+    width: 12px; height: 12px; border-radius: 50%; background: #f5f9ff; border: 3px solid #4d90f5; cursor: grab;
+  }
+  .control-foot { margin-top: 4px; font-size: 11.5px; color: var(--dim); }
+
+  /* switches */
+  .switch { position: relative; display: inline-flex; align-items: center; cursor: pointer; flex: 0 0 auto; user-select: none; }
+  .switch input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+  .switch .track {
+    width: 42px; height: 24px; border-radius: 999px; background: rgba(148, 163, 184, .2);
+    border: 1px solid rgba(148, 163, 184, .18); position: relative; transition: all .2s ease;
+  }
+  .switch .track::after {
+    content: ""; position: absolute; left: 3px; top: 3px; width: 16px; height: 16px; border-radius: 50%;
+    background: #dbe6f8; box-shadow: 0 2px 6px rgba(0, 0, 0, .3); transition: transform .2s ease, background .2s ease;
+  }
+  .switch input:checked + .track { background: linear-gradient(90deg, rgba(72,137,255,.9), rgba(68,211,193,.9)); border-color: rgba(111, 205, 255, .4); box-shadow: 0 0 16px rgba(69, 158, 255, .18); }
+  .switch input:checked + .track::after { transform: translateX(18px); background: #fff; }
+  .switch input:focus-visible + .track { outline: 2px solid rgba(112, 168, 255, .8); outline-offset: 3px; }
+  .switch.big .track { width: 48px; height: 27px; }
+  .switch.big .track::after { width: 19px; height: 19px; top: 3px; left: 3px; }
+  .switch.big input:checked + .track::after { transform: translateX(21px); }
+
+  .divider { height: 1px; background: var(--line); margin: 18px 0 16px; }
+  .switch-row { display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 2px 1px; }
+  .switch-row-copy { display: flex; align-items: flex-start; gap: 11px; min-width: 0; }
+  .switch-row-icon { width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center; flex: 0 0 auto; background: rgba(98,224,230,.08); border: 1px solid rgba(98,224,230,.16); color: #a9eff2; }
+  .switch-row-icon svg { width: 16px; height: 16px; display: block; }
+  .switch-row b { display: block; font-size: 13.5px; font-weight: 650; }
+  .switch-row p { margin: 3px 0 0; font-size: 12px; color: var(--muted); line-height: 1.55; }
+
+  /* save bar */
+  .savebar {
+    display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;
+    margin-top: 14px; padding: 11px 13px 11px 16px; border-radius: 16px;
+    background: rgba(8, 13, 24, .78);
+    border: 1px solid rgba(125, 163, 232, .2);
+    box-shadow: 0 14px 40px rgba(0, 0, 0, .3);
+  }
+  .save-state { display: flex; align-items: center; gap: 9px; font-size: 12.5px; color: var(--muted); min-width: 0; }
+  .save-state .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--green); flex: 0 0 auto; }
+  .save-state.dirty .dot { background: var(--amber); box-shadow: 0 0 0 3px rgba(242,193,92,.14); }
+  .save-state.dirty { color: #f3d9a8; }
+  .buttons { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .btn {
+    appearance: none; border: 1px solid var(--line); border-radius: 10px; padding: 8px 13px;
+    background: rgba(255,255,255,.035); color: #dbe6f8; font: inherit; font-size: 12.8px; cursor: pointer;
+    transition: background .2s ease, border-color .2s ease, transform .1s ease, opacity .2s ease;
+  }
+  .btn:hover { background: rgba(255,255,255,.07); border-color: rgba(148,163,184,.3); }
+  .btn:active { transform: translateY(1px); }
+  .btn.primary {
+    color: #fff; font-weight: 650; border-color: transparent;
+    background: linear-gradient(135deg, #4f8ff7, #4bb8df);
+    box-shadow: 0 8px 22px rgba(57, 127, 248, .26);
+  }
+  .btn.primary:hover { filter: brightness(1.08); background: linear-gradient(135deg, #4f8ff7, #4bb8df); }
+  .btn:disabled { opacity: .5; cursor: default; transform: none; }
+  .btn.primary:disabled { filter: saturate(.7); }
+  .btn.small { padding: 6px 10px; font-size: 12px; border-radius: 9px; }
+
+  details.toml-card { padding: 0 20px; margin-bottom: 14px; overflow: hidden; }
+  details.toml-card summary {
+    list-style: none; cursor: pointer; padding: 15px 2px; display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    font-size: 13.5px; font-weight: 600; color: #cbd8ed;
+  }
+  details.toml-card summary::-webkit-details-marker { display: none; }
+  details.toml-card summary::after { content: "展开"; font-size: 11.5px; font-weight: 500; color: var(--dim); }
+  details.toml-card[open] summary::after { content: "收起"; }
+  .toml-body { padding: 0 0 17px; }
+  pre {
+    margin: 0; padding: 14px 15px; border-radius: 12px;
+    border: 1px solid rgba(148, 163, 184, .12); background: rgba(3, 7, 14, .62);
+    color: #c3d2ea; font: 12px/1.62 var(--mono); overflow-x: auto; white-space: pre;
+  }
+  footer { margin-top: 16px; color: var(--dim); font-size: 11.5px; line-height: 1.7; display: flex; justify-content: space-between; gap: 14px; flex-wrap: wrap; }
+
+  /* toast */
+  .toast {
+    position: fixed; right: 20px; bottom: 22px; z-index: 50;
+    max-width: min(390px, calc(100vw - 40px)); padding: 11px 14px; border-radius: 12px;
+    background: rgba(12, 20, 35, .96); border: 1px solid rgba(125, 170, 255, .26);
+    color: #e3edff; font-size: 12.5px; line-height: 1.5;
+    box-shadow: 0 16px 44px rgba(0, 0, 0, .45);
+    opacity: 0; transform: translateY(8px); pointer-events: none; transition: opacity .2s ease, transform .2s ease;
+  }
+  .toast.show { opacity: 1; transform: translateY(0); }
+  .toast.ok { border-color: rgba(66,217,154,.35); color: #c8f7e2; }
+  .toast.err { border-color: rgba(255,125,134,.38); color: #ffd0d3; }
+
+  @media (max-width: 980px) {
+    .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .hero-title { font-size: 25px; }
+  }
+  @media (max-width: 680px) {
+    .shell { padding: 18px 13px 40px; }
+    .topbar { margin-bottom: 16px; }
+    .brand h1 { font-size: 18px; }
+    .hero { flex-direction: column; align-items: stretch; padding: 19px 17px; }
+    .hero-side { justify-content: space-between; }
+    .settings { padding: 17px 15px 18px; }
+    .controls { grid-template-columns: 1fr; }
+    .savebar { position: static; padding: 12px; }
+    .buttons { width: 100%; }
+    .buttons .btn.primary { flex: 1; }
+    .section-tag { display: none; }
+  }
+  @media (max-width: 520px) {
+    .stats { grid-template-columns: 1fr; }
+    .switch-row { align-items: flex-start; }
+  }
+</style>
+</head>
+<body>
+<main class="shell">
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none">
+          <path d="M12 2.6 20 5.7v5.6c0 4.9-3.2 8.6-8 10.1-4.8-1.5-8-5.2-8-10.1V5.7L12 2.6Z" fill="url(#sg)" fill-opacity=".22" stroke="url(#sg)" stroke-width="1.5" stroke-linejoin="round"/>
+          <path d="m8.4 12.1 2.5 2.5 4.8-5.2" stroke="#c9e6ff" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+          <defs>
+            <linearGradient id="sg" x1="4" y1="3" x2="20" y2="21" gradientUnits="userSpaceOnUse">
+              <stop stop-color="#75b4ff"/><stop offset="1" stop-color="#58e0d9"/>
+            </linearGradient>
+          </defs>
+        </svg>
+      </div>
+      <div>
+        <h1>Cloudflare 攻击守护</h1>
+        <p>Cloudflare Under Attack Mode 自动守护 · 配置面板</p>
+      </div>
+    </div>
+    <div class="top-actions">
+      <span class="conn" id="connBadge"><i></i><span id="connText">连接中…</span></span>
+      <button class="btn small" id="refreshBtn" type="button">刷新状态</button>
+    </div>
+  </header>
+
+  <section class="card hero" aria-label="守护模式">
+    <div class="hero-copy">
+      <div class="eyebrow">Protection Status</div>
+      <div class="hero-title-row">
+        <div class="hero-title" id="guardTitle">读取状态中</div>
+        <span class="badge neutral" id="guardBadge">加载中</span>
+      </div>
+      <p class="hero-hint" id="guardHint">正在读取 cf-guard 的实时守护状态…</p>
+      <div class="hero-meta">
+        <span>上次检查 <b id="lastTime">—</b></span>
+        <span>最近决策 <b id="lastDecision">—</b></span>
+        <span>周期 <b>每分钟</b></span>
+      </div>
+    </div>
+    <div class="hero-side">
+      <div>
+        <div class="hero-side-title">自动切换 Cloudflare</div>
+        <div class="hero-side-state" id="autoState">—</div>
+      </div>
+      <label class="switch big" title="自动切换开关">
+        <input type="checkbox" id="auto_enabled" aria-label="自动切换 Cloudflare">
+        <span class="track"></span>
+      </label>
+    </div>
+  </section>
+
+  <section class="notice" id="modeNotice" aria-live="polite">
+    <span class="dot"></span><span id="modeNoticeText">正在加载配置…</span>
+  </section>
+
+  <section class="stats" aria-label="实时状态">
+    <article class="card stat">
+      <div class="stat-head">
+        <span class="stat-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><path d="M12 3 20 6v5.7c0 4.5-3.2 7.8-8 9.3-4.8-1.5-8-4.8-8-9.3V6l8-3Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M12 8v4.3" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><circle cx="12" cy="15.5" r=".9" fill="currentColor"/></svg></span>
+        Cloudflare 安全级别
+      </div>
+      <div class="stat-value-row"><div class="stat-value" id="cfLevel">—</div><span class="badge neutral" id="cfBadge">读取中</span></div>
+      <p class="stat-note">Cloudflare 当前生效的 security_level</p>
+    </article>
+
+    <article class="card stat">
+      <div class="stat-head">
+        <span class="stat-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><rect x="5" y="7" width="14" height="11" rx="3" stroke="currentColor" stroke-width="1.6"/><path d="M9 12h.01M15 12h.01M9 15h6" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><path d="M12 3v4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></span>
+        Bot Fight Mode
+      </div>
+      <div class="stat-value-row"><div class="stat-value" id="bfmValue">—</div><span class="badge neutral" id="bfmBadge">读取中</span></div>
+      <p class="stat-note" id="bfmHint">—</p>
+    </article>
+
+    <article class="card stat">
+      <div class="stat-head">
+        <span class="stat-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><path d="M4 18V9m5 9V5m5 13v-7m5 7V8" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><path d="M3 20h18" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></span>
+        最近窗口 · 到源站
+      </div>
+      <div class="stat-value-row"><div class="stat-value" id="originValue">—</div><span class="badge neutral" id="originBadge">—</span></div>
+      <p class="stat-note" id="originHint">—</p>
+      <div class="meter" id="originMeterWrap"><i id="originMeter"></i></div>
+    </article>
+
+    <article class="card stat">
+      <div class="stat-head">
+        <span class="stat-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><path d="M12 4.5 21 19H3l9-14.5Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M12 10v4.4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><circle cx="12" cy="16.8" r=".9" fill="currentColor"/></svg></span>
+        5xx 错误率
+      </div>
+      <div class="stat-value-row"><div class="stat-value" id="errorValue">—</div><span class="badge neutral" id="errorBadge">—</span></div>
+      <p class="stat-note" id="errorHint">—</p>
+      <div class="meter" id="errorMeterWrap"><i id="errorMeter"></i></div>
+    </article>
+  </section>
+
+  <section class="card settings" aria-labelledby="thresholdTitle">
+    <div class="section-head">
+      <div>
+        <h2 id="thresholdTitle">触发阈值</h2>
+        <p>以近 <b id="windowLabel">5</b> 分钟窗口对比 <b id="baselineLabel">60</b> 分钟基线；任意一组条件满足即视为命中攻击。</p>
+      </div>
+      <span class="section-tag">Detection</span>
+    </div>
+    <div class="controls" id="thresholdControls"></div>
+  </section>
+
+  <section class="card settings" aria-labelledby="rhythmTitle">
+    <div class="section-head">
+      <div>
+        <h2 id="rhythmTitle">响应节奏</h2>
+        <p>cf-guard.timer 每分钟检查一次；连续命中才切换，连续恢复才还原。</p>
+      </div>
+      <span class="section-tag">Response</span>
+    </div>
+    <div class="controls" id="rhythmControls"></div>
+
+    <div class="divider"></div>
+    <div class="switch-row">
+      <div class="switch-row-copy">
+        <span class="switch-row-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><rect x="5" y="7" width="14" height="11" rx="3" stroke="currentColor" stroke-width="1.6"/><path d="M9 12h.01M15 12h.01M9 15h6" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><path d="M12 3v4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></span>
+        <div>
+          <b>Bot Fight Mode 自动联动</b>
+          <p>触发 Under Attack Mode 时同步开启 Bot Fight Mode 与 JavaScript Detections（Free 套餐两者必须同时启用）；恢复时还原为触发前的状态。</p>
+        </div>
+      </div>
+      <label class="switch" title="Bot Fight Mode 自动联动">
+        <input type="checkbox" id="auto_bot_fight_mode" aria-label="Bot Fight Mode 自动联动">
+        <span class="track"></span>
+      </label>
+    </div>
+  </section>
+
+  <div class="card savebar">
+    <div class="save-state" id="saveState"><span class="dot"></span><span id="saveText">正在读取配置…</span></div>
+    <div class="buttons">
+      <button class="btn" id="resetBtn" type="button">重置</button>
+      <button class="btn" id="copyBtn" type="button">复制 TOML</button>
+      <button class="btn primary" id="applyBtn" type="button">保存并应用</button>
+    </div>
+  </div>
+
+  <details class="card toml-card">
+    <summary>生成的 config.toml（随表单实时预览）</summary>
+    <div class="toml-body">
+      <pre id="toml"></pre>
+      <p style="margin:10px 0 0;color:var(--dim);font-size:11.5px;">保存由后端校验、原子写入 `/etc/cf-guard/config.toml`（权限 600），`cf-guard.timer` 会在下一分钟（≤60 秒）内按新配置运行。</p>
+    </div>
+  </details>
+
+  <footer>
+    <span>数据来源：cf-guard · <code>/var/lib/cf-guard/state.json</code> · <code>/etc/cf-guard/config.toml</code></span>
+    <span>建议置于 Cloudflare Access 或内网访问保护之后</span>
+  </footer>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+</main>
+
+<script>
+(() => {
+  "use strict";
+
+  const BASE = {
+    zone_id: "YOUR_ZONE_ID",
+    credentials_file: "/etc/cf-guard/cloudflare.ini",
+    state_dir: "/var/lib/cf-guard"
+  };
+
+  const FIELDS = [
+    { key: "window_minutes", label: "检查窗口", unit: "分钟", rmin: 1, rmax: 15, min: 1, max: 60, step: 1, int: true, group: "threshold", note: "统计最近多少分钟的流量（1–60）" },
+    { key: "baseline_minutes", label: "基线回看", unit: "分钟", rmin: 10, rmax: 360, min: 1, max: 1440, step: 10, int: true, group: "threshold", note: "用更早的这段时间做基线（1–1440）" },
+    { key: "min_origin_requests", label: "到源站请求下限 / 窗口", unit: "次", rmin: 10, rmax: 1000, min: 1, max: 1000000, step: 10, int: false, group: "threshold", note: "非缓存请求绝对下限，防小流量误报" },
+    { key: "origin_multiplier", label: "相对基线倍数（≥）", unit: "×", rmin: 1, rmax: 20, min: 1, max: 100, step: 0.5, int: false, group: "threshold", note: "近窗口源站速率 ≥ 基线速率 × 此倍数" },
+    { key: "min_error_requests", label: "5xx 请求下限 / 窗口", unit: "次", rmin: 1, rmax: 200, min: 1, max: 1000000, step: 1, int: false, group: "threshold", note: "近窗口 5xx 绝对次数下限" },
+    { key: "error_ratio", label: "5xx 占比下限", unit: "", rmin: 0.01, rmax: 0.5, min: 0.01, max: 1, step: 0.01, int: false, group: "threshold", note: "5xx 占近窗口总请求比例（0.01–1）" },
+    { key: "sustain_checks", label: "连续触发次数才开启", unit: "次", rmin: 1, rmax: 10, min: 1, max: 20, step: 1, int: true, group: "rhythm", note: "连续多少次命中才真正切换" },
+    { key: "normal_checks", label: "恢复确认次数才关闭", unit: "次", rmin: 1, rmax: 20, min: 1, max: 50, step: 1, int: true, group: "rhythm", note: "连续多少次正常才申请关闭" },
+    { key: "min_uam_minutes", label: "最短保持 UAM", unit: "分钟", rmin: 1, rmax: 120, min: 1, max: 720, step: 1, int: true, group: "rhythm", note: "开启后至少保持这么久才允许恢复" },
+    { key: "manual_override_cooldown_minutes", label: "人工操作后冷却", unit: "分钟", rmin: 5, rmax: 720, min: 1, max: 1440, step: 5, int: true, group: "rhythm", note: "检测到人工切换后暂停自动动作的时长" }
+  ];
+  const FIELD_BY_KEY = Object.fromEntries(FIELDS.map((f) => [f.key, f]));
+  const BOOL_KEYS = ["dry_run", "auto_bot_fight_mode"];
+  const $ = (id) => document.getElementById(id);
+
+  let serverConfig = null;
+  let lastStatus = null;
+  let dirty = false;
+  let busy = false;
+  let toastTimer = null;
+
+  function toast(text, kind) {
+    const el = $("toast");
+    el.textContent = text;
+    el.className = "toast show " + (kind || "");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { el.classList.remove("show"); }, 4200);
+  }
+
+  function fmtTime(iso) {
+    if (!iso) return "—";
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return "—";
+    return d.toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
+  }
+
+  const DECISIONS = {
+    normal: "运行正常",
+    trigger_pending: "触发计数中",
+    would_enable_under_attack_dry_run: "dry-run：本应开启 UAM",
+    enable_requested: "请求开启 UAM",
+    enabled_under_attack: "已开启 UAM",
+    stay_under_attack: "保持 UAM",
+    waiting_for_recovery: "等待恢复",
+    disable_requested: "请求恢复原级别",
+    disabled_to_medium: "已恢复到 medium",
+    disabled_to_high: "已恢复到 high",
+    manual_override_release: "已让位人工切换",
+    external_under_attack_untouched: "人工 UAM 生效中",
+    owned_but_dry_run_no_action: "dry-run：不接管",
+    manual_override_cooldown: "人工操作冷却中"
+  };
+  function decisionText(v) {
+    if (!v) return "—";
+    if (DECISIONS[v]) return DECISIONS[v];
+    if (String(v).startsWith("disabled_to_")) return "已恢复原安全级别";
+    return v;
+  }
+  const LEVELS = { off: "Off", essentially_off: "Essentially Off", low: "Low", medium: "Medium", high: "High", under_attack: "Under Attack" };
+  function levelText(v) { return LEVELS[v] || v || "—"; }
+  function levelBadgeClass(v) {
+    if (v === "under_attack") return "red";
+    if (v === "high") return "amber";
+    if (v === "medium") return "green";
+    if (v === "low" || v === "essentially_off" || v === "off") return "blue";
+    return "neutral";
+  }
+
+  function fmtNumber(v) {
+    if (v === null || v === undefined || Number.isNaN(Number(v))) return "—";
+    return Number(v).toLocaleString("zh-CN", { maximumFractionDigits: 1 });
+  }
+
+  function buildControls() {
+    for (const group of ["threshold", "rhythm"]) {
+      const root = $(group + "Controls");
+      root.innerHTML = FIELDS.filter((f) => f.group === group).map((f) => `
+        <div class="control">
+          <div class="control-head">
+            <label for="${f.key}">${f.label}</label>
+            <div class="value-box">
+              <input type="number" id="${f.key}_n" min="${f.min}" max="${f.max}" step="${f.step}" inputmode="decimal" aria-label="${f.label}">
+              <span class="unit">${f.unit}</span>
+            </div>
+          </div>
+          <input type="range" id="${f.key}" min="${f.rmin}" max="${f.rmax}" step="${f.step}" aria-label="${f.label}">
+          <div class="control-foot">${f.note}</div>
+        </div>`).join("");
+    }
+    for (const f of FIELDS) {
+      const range = $(f.key), num = $(f.key + "_n");
+      range.addEventListener("input", () => {
+        num.value = range.value;
+        updateFieldVisual(f);
+        markDirty();
+        renderPreview();
+      });
+      num.addEventListener("input", () => {
+        const v = Number(num.value);
+        if (Number.isFinite(v)) {
+          range.value = String(Math.min(f.rmax, Math.max(f.rmin, v)));
+          updateFieldVisual(f);
+        }
+        markDirty();
+        renderPreview();
+      });
+      num.addEventListener("blur", () => clampInput(f));
+    }
+    $("auto_enabled").addEventListener("change", () => { markDirty(); renderPreview(); renderConfigDerived(); });
+    $("auto_bot_fight_mode").addEventListener("change", () => { markDirty(); renderPreview(); renderConfigDerived(); });
+  }
+
+  function updateFieldVisual(f) {
+    const range = $(f.key);
+    const pct = ((Number(range.value) - f.rmin) / (f.rmax - f.rmin)) * 100;
+    range.style.setProperty("--fill", Math.max(0, Math.min(100, pct)).toFixed(2) + "%");
+  }
+
+  function clampInput(f) {
+    const num = $(f.key + "_n");
+    let v = Number(num.value);
+    if (!Number.isFinite(v)) v = Number(serverConfig?.[f.key] ?? 0);
+    v = Math.min(f.max, Math.max(f.min, v));
+    if (f.int) v = Math.round(v);
+    num.value = String(v);
+    $(f.key).value = String(Math.min(f.rmax, Math.max(f.rmin, v)));
+    updateFieldVisual(f);
+    renderPreview();
+  }
+
+  function fillForm(cfg) {
+    for (const f of FIELDS) {
+      const v = cfg[f.key];
+      const val = v === undefined || v === null ? "" : String(v);
+      $(f.key + "_n").value = val;
+      $(f.key).value = String(Math.min(f.rmax, Math.max(f.rmin, Number(v))));
+      updateFieldVisual(f);
+    }
+    $("auto_enabled").checked = !cfg.dry_run;
+    $("auto_bot_fight_mode").checked = cfg.auto_bot_fight_mode !== false;
+    $("windowLabel").textContent = String(cfg.window_minutes ?? "—");
+    $("baselineLabel").textContent = String(cfg.baseline_minutes ?? "—");
+  }
+
+  function collectConfig() {
+    const out = {};
+    for (const f of FIELDS) {
+      const raw = $(f.key + "_n").value.trim();
+      const n = Number(raw);
+      if (raw === "" || !Number.isFinite(n)) throw new Error(`“${f.label}” 不是有效数字`);
+      if (f.int && !Number.isInteger(n)) throw new Error(`“${f.label}” 必须是整数`);
+      out[f.key] = n;
+    }
+    out.dry_run = !$("auto_enabled").checked;
+    out.auto_bot_fight_mode = $("auto_bot_fight_mode").checked;
+    return out;
+  }
+
+  function tomlValue(v) {
+    if (typeof v === "boolean") return v ? "true" : "false";
+    if (typeof v === "number") return Number.isInteger(v) ? String(v) : String(Number(v.toPrecision(6)));
+    return JSON.stringify(String(v));
+  }
+
+  function renderPreview() {
+    let cfg;
+    try { cfg = collectConfig(); } catch (e) { cfg = serverConfig; }
+    if (!cfg) return;
+    const lines = [
+      "# cf-guard 配置（由可视化管理面板写入；权限 600）",
+      "# dry_run: true=仅观察 false=触发时自动切换 Cloudflare",
+      "",
+      "[cloudflare]",
+      `zone_id = ${tomlValue(BASE.zone_id)}`,
+      `credentials_file = ${tomlValue(BASE.credentials_file)}`,
+      "",
+      "[guard]"
+    ];
+    for (const key of [...BOOL_KEYS, ...FIELDS.map((f) => f.key)]) {
+      lines.push(`${key} = ${tomlValue(cfg[key])}`);
+    }
+    lines.push("", `state_dir = ${tomlValue(BASE.state_dir)}`, "");
+    $("toml").textContent = lines.join("\n");
+    $("windowLabel").textContent = String(cfg.window_minutes ?? "—");
+    $("baselineLabel").textContent = String(cfg.baseline_minutes ?? "—");
+  }
+
+  function renderConfigDerived() {
+    const auto = $("auto_enabled").checked;
+    const autoBfm = $("auto_bot_fight_mode").checked;
+    const st = $("autoState");
+    st.textContent = auto ? "已启用" : "仅观察";
+    st.className = "hero-side-state " + (auto ? "on" : "off");
+    $("autoState").title = auto ? "命中阈值会真实修改 Cloudflare" : "dry-run：不会修改 Cloudflare";
+    updateModeNotice({ dry_run: !auto, auto_bot_fight_mode: autoBfm });
+    if (lastStatus) refreshBfmHint(lastStatus, { auto_bot_fight_mode: autoBfm });
+  }
+
+  function updateModeNotice(cfg) {
+    const el = $("modeNotice");
+    const text = $("modeNoticeText");
+    if (cfg.dry_run) {
+      el.className = "notice amber";
+      text.innerHTML = "<b>dry-run 观察模式</b>：命中阈值时只记录决策，不会修改 Cloudflare 的安全级别或 Bot Fight Mode。取消上方“自动切换 Cloudflare”并保存即可正式启用。";
+    } else if (cfg.auto_bot_fight_mode !== false) {
+      el.className = "notice green";
+      text.innerHTML = "<b>自动防护已接管</b>：攻击阈值连续命中时自动切换 Under Attack Mode，并同步开启 Bot Fight Mode + JavaScript Detections；恢复后自动还原。";
+    } else {
+      el.className = "notice blue";
+      text.innerHTML = "<b>自动防护已接管（仅 UAM）</b>：命中阈值时只自动切换 Under Attack Mode；Bot Fight Mode 自动联动已关闭。";
+    }
+  }
+
+  function setBadge(id, text, cls) {
+    const el = $(id);
+    el.textContent = text;
+    el.className = "badge " + (cls || "neutral");
+  }
+
+  function refreshBfmHint(d, cfg) {
+    const bfm = d.cloudflare?.bot_fight_mode;
+    const jsOn = d.cloudflare?.bot_enable_js === true;
+    const auto = cfg.auto_bot_fight_mode !== false;
+    const owned = !!d.guard?.bfm_owned;
+    let hint;
+    if (owned) hint = "已由 cf-guard 随攻击开启，恢复时自动还原";
+    else if (auto) hint = "UAM 触发时自动开启，恢复时还原" + (bfm === true && jsOn ? "（JS Detections 已开）" : "");
+    else hint = "自动联动已关闭，仅展示当前状态";
+    if (bfm === true && !jsOn) hint += "；JS Detections 未开";
+    $("bfmHint").textContent = hint;
+  }
+
+  function renderStatus(d) {
+    lastStatus = d;
+    const cfg = d.config || {};
+    const g = d.guard || {};
+    const cf = d.cloudflare || {};
+    const m = d.metrics || {};
+    const recent = m.recent || {};
+    const baseline = m.baseline || {};
+
+    // header / hero
+    $("guardTitle").textContent = cfg.dry_run ? "观察模式" : (g.owned ? "自动切换已接管" : "自动守护中");
+    if (cfg.dry_run) setBadge("guardBadge", "DRY-RUN · 仅观察", "amber");
+    else if (g.owned) setBadge("guardBadge", "AUTO · UAM 生效中", "red");
+    else setBadge("guardBadge", "AUTO · 自动守护", "green");
+
+    $("guardHint").textContent = cfg.dry_run
+      ? "正在按规则计算决策，但不会改动 Cloudflare；确认阈值后取消“自动切换”旁的关闭状态即可正式启用。"
+      : (g.owned ? "已由 cf-guard 接管并切换至 Under Attack Mode；等待连续恢复确认后按原级别还原。" : "每分钟检查到源站请求与 5xx 比例；连续命中阈值后自动接管 Cloudflare。");
+
+    $("lastTime").textContent = fmtTime(g.last_check_at || d.server_time);
+    $("lastDecision").textContent = decisionText(g.last_decision || m.decision || "normal");
+    if (!dirty) {
+      $("auto_enabled").checked = !cfg.dry_run;
+      $("auto_bot_fight_mode").checked = cfg.auto_bot_fight_mode !== false;
+      $("autoState").textContent = cfg.dry_run ? "仅观察" : "已启用";
+      $("autoState").className = "hero-side-state " + (cfg.dry_run ? "off" : "on");
+      updateModeNotice(cfg);
+    } else {
+      renderConfigDerived();
+    }
+
+    // CF level
+    $("cfLevel").textContent = levelText(cf.security_level);
+    setBadge("cfBadge", cf.security_level === "under_attack" ? "攻击模式" : "正常防守", levelBadgeClass(cf.security_level));
+
+    // BFM
+    const bfmKnown = cf.bot_fight_mode !== null && cf.bot_fight_mode !== undefined;
+    $("bfmValue").textContent = bfmKnown ? (cf.bot_fight_mode ? "开启" : "关闭") : "未知";
+    setBadge("bfmBadge", bfmKnown ? (cf.bot_fight_mode ? "已开启" : "已关闭") : "读取失败", bfmKnown ? (cf.bot_fight_mode ? "green" : "neutral") : "amber");
+    if (!dirty) refreshBfmHint(d, cfg);
+
+    // origin metric
+    const win = Number(cfg.window_minutes || 5);
+    const origin = Number(recent.origin_requests || 0);
+    const baseRate = Number(m.baseline_origin_per_min ?? 0);
+    const floor = Number(cfg.min_origin_requests || 120);
+    $("originValue").textContent = `${fmtNumber(origin)} 次`;
+    $("originHint").textContent = `近 ${win} 分钟到源站 · 基线 ${fmtNumber(baseRate)} 次/分 · 下限 ${fmtNumber(floor)}`;
+    setBadge("originBadge", m.triggered ? "命中阈值" : "正常", m.triggered ? "red" : "green");
+    const originPct = Math.min(100, Math.max(0, (origin / floor) * 100));
+    $("originMeter").style.width = originPct + "%";
+    $("originMeterWrap").className = "meter" + (m.triggered ? " warm" : "");
+
+    // error metric
+    const errors = Number(recent.errors_5xx || 0);
+    const ratio = Number(m.error_ratio || 0);
+    const total = Number(recent.requests || 0);
+    const errFloor = Number(cfg.min_error_requests || 10);
+    $("errorValue").textContent = `${(ratio * 100).toFixed(1)}%`;
+    $("errorHint").textContent = `5xx ${fmtNumber(errors)} / ${fmtNumber(total)} 请求 · 下限 ${fmtNumber(errFloor)} 次`;
+    setBadge("errorBadge", ratio > 0 ? "有 5xx" : "正常", ratio > 0 ? "amber" : "green");
+    $("errorMeter").style.width = Math.min(100, Math.max(0, (errors / errFloor) * 100)) + "%";
+    $("errorMeterWrap").className = "meter" + (ratio > 0 ? " warm" : "");
+
+    if (!dirty && cfg) {
+      serverConfig = cfg;
+      fillForm(cfg);
+    }
+    renderPreview();
+  }
+
+  function setSaveState(kind, text) {
+    const el = $("saveState");
+    el.className = "save-state" + (kind === "dirty" ? " dirty" : "");
+    $("saveText").textContent = text;
+  }
+
+  function markDirty() {
+    dirty = true;
+    setSaveState("dirty", "有未保存的修改");
+    $("applyBtn").disabled = busy;
+  }
+
+  function setConnected(ok) {
+    const el = $("connBadge");
+    el.className = "conn" + (ok ? "" : " down");
+    $("connText").textContent = ok ? "已连接" : "连接中断";
+  }
+
+  async function fetchStatus(isInitial) {
+    try {
+      const res = await fetch("/api/status", { cache: "no-store", headers: { "Accept": "application/json" } });
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      const d = await res.json();
+      if (!d.ok) throw new Error(d.error || "状态接口返回失败");
+      if (d.base && typeof d.base === "object") {
+        if (d.base.zone_id) BASE.zone_id = d.base.zone_id;
+        if (d.base.credentials_file) BASE.credentials_file = d.base.credentials_file;
+        if (d.base.state_dir) BASE.state_dir = d.base.state_dir;
+      }
+      setConnected(true);
+      lastStatus = d;
+      if (!dirty || isInitial) {
+        serverConfig = d.config || {};
+        fillForm(serverConfig);
+        if (isInitial) {
+          dirty = false;
+          setSaveState("ok", "所有更改已保存");
+        }
+      }
+      renderStatus(d);
+      if (!dirty) setSaveState("ok", "所有更改已保存");
+    } catch (err) {
+      setConnected(false);
+      if (isInitial) $("guardHint").textContent = "读取状态失败：" + err.message;
+    }
+  }
+
+  async function saveConfig() {
+    if (busy) return;
+    let cfg;
+    try { cfg = collectConfig(); } catch (err) { toast(err.message, "err"); return; }
+    busy = true;
+    $("applyBtn").disabled = true;
+    $("applyBtn").textContent = "保存中…";
+    try {
+      const res = await fetch("/api/config", {
+        method: "POST",
+        cache: "no-store",
+        headers: {
+          "Content-Type": "application/json",
+          "X-CF-Guard-Request": "1"
+        },
+        body: JSON.stringify(cfg)
+      });
+      const d = await res.json().catch(() => ({ ok: false, error: "响应不是 JSON" }));
+      if (!res.ok || !d.ok) throw new Error(d.error || ("HTTP " + res.status));
+      serverConfig = d.config;
+      dirty = false;
+      fillForm(serverConfig);
+      renderPreview();
+      refreshConfigControls();
+      setSaveState("ok", "已保存 · 下一分钟生效");
+      toast("配置已保存，cf-guard.timer 会在下一分钟（≤60 秒）内按新配置运行", "ok");
+      await fetchStatus(false);
+      renderStatus(lastStatus);
+    } catch (err) {
+      toast("保存失败：" + err.message, "err");
+      setSaveState("dirty", "保存失败，请重试");
+    } finally {
+      busy = false;
+      $("applyBtn").disabled = false;
+      $("applyBtn").textContent = "保存并应用";
+    }
+  }
+
+  function refreshConfigControls() {
+    if (!serverConfig) return;
+    $("auto_enabled").checked = !serverConfig.dry_run;
+    $("auto_bot_fight_mode").checked = serverConfig.auto_bot_fight_mode !== false;
+    renderConfigDerived();
+  }
+
+  async function copyToml() {
+    const text = $("toml").textContent;
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        const ta = document.createElement("textarea");
+        ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";
+        document.body.appendChild(ta); ta.select(); document.execCommand("copy"); ta.remove();
+      }
+      toast("config.toml 已复制", "ok");
+    } catch (err) {
+      toast("复制失败，请手动选择文本框复制", "err");
+    }
+  }
+
+  function resetForm() {
+    if (!serverConfig) return;
+    fillForm(serverConfig);
+    dirty = false;
+    renderConfigDerived();
+    renderPreview();
+    setSaveState("ok", "已还原为当前线上配置");
+    toast("已还原为当前线上配置，未保存修改已丢弃", "ok");
+  }
+
+  buildControls();
+  $("applyBtn").addEventListener("click", saveConfig);
+  $("copyBtn").addEventListener("click", copyToml);
+  $("resetBtn").addEventListener("click", resetForm);
+  $("refreshBtn").addEventListener("click", async () => {
+    await fetchStatus(!dirty);
+    if (!dirty) toast("状态已刷新", "ok");
+  });
+
+  fetchStatus(true);
+  setInterval(() => {
+    if (!dirty && document.visibilityState === "visible") fetchStatus(false);
+  }, 30000);
+})();
+</script>
+</body>
+</html>

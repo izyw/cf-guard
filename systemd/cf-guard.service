@@ -1,0 +1,23 @@
+[Unit]
+Description=Cloudflare Under Attack Mode guard (cf-guard)
+Documentation=https://github.com/izyw/cf-guard
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/bin/env python3 /opt/cf-guard/cf_guard.py --config /etc/cf-guard/config.toml
+TimeoutStartSec=50
+
+# Hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/cf-guard
+ReadOnlyPaths=/etc/cf-guard
+CapabilityBoundingSet=
+LockPersonality=true
+RestrictAddressFamilies=AF_INET AF_INET6
+SystemCallFilter=@system-service

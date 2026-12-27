@@ -1,0 +1,12 @@
+[Unit]
+Description=Run cf-guard every minute
+
+[Timer]
+OnBootSec=90s
+OnUnitActiveSec=60s
+AccuracySec=5s
+RandomizedDelaySec=5s
+Unit=cf-guard.service
+
+[Install]
+WantedBy=timers.target
