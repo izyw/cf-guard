@@ -284,14 +284,22 @@ class HardeningTests(unittest.TestCase):
         std = h.waf_expression(False)
         self.assertNotIn("contains(", std.replace("starts_with(", "").replace("ends_with(", ""))
         self.assertIn('starts_with(lower(http.request.uri.path), "/.env")', std)
+        self.assertIn('starts_with(lower(http.request.uri.path), "/phpmyadmin")', std)
+        self.assertIn('starts_with(lower(http.request.uri.path), "/.config/gcloud")', std)
         self.assertIn('ends_with(lower(http.request.uri.path), ".env.local")', std)
-        self.assertIn('starts_with(lower(http.request.uri.path), "/wp-login.php")', std)
+        self.assertIn('ends_with(lower(http.request.uri.path), ".env.yaml")', std)
+        self.assertIn('ends_with(lower(http.request.uri.path), "credentials.json")', std)
         self.assertNotIn('"/wp-"', std)  # /wp-* only with item 5
         self.assertNotIn('"/wordpress"', std)
         self.assertNotIn('".php"', std)
         extra = h.waf_expression(True)
-        self.assertIn('starts_with(lower(http.request.uri.path), "/wp-")', extra)
+        # item 5 在标准集之前插入 /wp-、/wordpress，并在 .env* 与凭据组之间插入 .php* 变体
+        self.assertTrue(extra.startswith('(starts_with(lower(http.request.uri.path), "/wp-") or '
+                                         'starts_with(lower(http.request.uri.path), "/wordpress") or '
+                                         'starts_with(lower(http.request.uri.path), "/phpmyadmin")'))
         self.assertIn('ends_with(lower(http.request.uri.path), ".php")', extra)
+        self.assertIn('ends_with(lower(http.request.uri.path), ".php.bak")', extra)
+        self.assertLess(extra.index('".php"'), extra.index('"credentials.json"'))
         self.assertLess(len(extra), 4000)  # Cloudflare expression size limit headroom
 
     def test_norm_whitespace(self):

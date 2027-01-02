@@ -75,29 +75,30 @@ HSTS_DEFAULT = {
     "nosniff": True,
 }
 
-# 项 3/5：敏感路径 WAF 规则（禁止使用 contains()：Cloudflare 规则表达式不支持；用 starts_with/ends_with/lower）
+# 项 3/5：敏感路径 WAF 规则（禁止使用 contains()：Cloudflare 规则表达式不支持；用 starts_with/ends_with/lower）。
+# 列表顺序即生成的表达式顺序：include_extra=True 时与生产规则（heguluan.com 的实测表达式）逐字一致。
 SENSITIVE_PREFIXES = [
-    "/.env",
+    "/phpmyadmin",
+    "/pma",
+    "/adminer",
+    "/vendor/phpunit",
+    "/cgi-bin",
+    "/actuator",
+    "/server-status",
+    "/api/wanlshop",
+    "/public/wchat",
+    "/xmlrpc.php",
     "/.git",
     "/.svn",
     "/.hg",
     "/.ds_store",
-    "/.aws",
-    "/.config/gcloud",
-    "/wp-login.php",
-    "/xmlrpc.php",
-    "/phpmyadmin",
-    "/pma",
-    "/adminer",
+    "/.env",
     "/phpinfo",
     "/_profiler",
     "/_environment",
-    "/cgi-bin",
-    "/actuator",
-    "/server-status",
-    "/vendor/phpunit",
+    "/.config/gcloud",
 ]
-SENSITIVE_SUFFIXES = [
+SENSITIVE_SUFFIXES_ENV = [
     ".env",
     ".env.local",
     ".env.production",
@@ -110,18 +111,44 @@ SENSITIVE_SUFFIXES = [
     ".env.staging",
     ".env.remote",
     ".env.backup",
+    ".env.backup1",
+    ".env.backup2",
+    ".env.sample",
+    ".env.example",
+    ".env.dev",
+    ".env.prod",
+    ".env.stage",
+    ".env.ci",
+    ".env.docker",
+    ".env.live",
+    ".env.preprod",
+    ".env.uat",
+    ".env.dist",
     ".env.swp",
-    ".git",
-    ".svn",
-    ".hg",
-    "credentials.json",
-    "service-account.json",
-    "-sa.json",
-    "adminsdk.json",
-    "key.json",
+    ".env~",
+    ".env1",
+    ".env2",
+    ".env_copy",
+    ".env.txt",
+    ".env.json",
+    ".env.yaml",
+    ".env.yml",
 ]
+SENSITIVE_SUFFIXES_TAIL = [
+    "credentials.json",
+    "key.json",
+    "service-account.json",
+    "service_account.json",
+    "-sa.json",
+    "/sa.json",
+    "adminsdk.json",
+    "/.git",
+    ".svn",
+    "/_environment",
+]
+# 项 5（额外）：仅非 WordPress/PHP 站点启用
 EXTRA_PREFIXES = ["/wp-", "/wordpress"]
-EXTRA_SUFFIXES = [".php"]
+EXTRA_SUFFIXES = [".php", ".php.bak", ".php.old", ".php~", ".php.save"]
 
 WAF_RULE_DESC = f"{MARK} block sensitive probe paths"
 RATE_RULE_DESC = f"{MARK} rate limit admin,api,search,login,comment (30 req / 10s per IP)"
@@ -142,8 +169,9 @@ RATE_LIMIT_PARAMS = {
 
 
 def waf_expression(include_extra: bool) -> str:
-    prefixes = SENSITIVE_PREFIXES + (EXTRA_PREFIXES if include_extra else [])
-    suffixes = SENSITIVE_SUFFIXES + (EXTRA_SUFFIXES if include_extra else [])
+    """生成 WAF 敏感路径表达式（include_extra=True 时与 heguluan.com 生产规则逐字一致）。"""
+    prefixes = (EXTRA_PREFIXES if include_extra else []) + SENSITIVE_PREFIXES
+    suffixes = SENSITIVE_SUFFIXES_ENV + (EXTRA_SUFFIXES if include_extra else []) + SENSITIVE_SUFFIXES_TAIL
     conds = [f'starts_with(lower(http.request.uri.path), "{p}")' for p in prefixes]
     conds += [f'ends_with(lower(http.request.uri.path), "{s}")' for s in suffixes]
     return "(" + " or ".join(conds) + ")"
