@@ -155,7 +155,7 @@ curl -fsS http://127.0.0.1:8790/api/status | python3 -m json.tool
 | 3 | WAF 敏感路径拦截（一条 `block` 规则） | 对 `lower(http.request.uri.path)` 用 `starts_with` / `ends_with`：`/.env*` 变体、`/.git`、`/.svn`、`/.hg`、`/.ds_store`、`/.aws`、`/.config/gcloud`、`/phpmyadmin`、`/pma`、`/adminer`、`/wp-login.php`、`/xmlrpc.php`、`/phpinfo`、`/_profiler`、`/_environment`、`/cgi-bin`、`/actuator`、`/server-status`、`/vendor/phpunit`、`credentials.json`、`service-account.json`、`-sa.json`、`adminsdk.json`、`key.json` 等 |
 | 4 | 速率限制（一条 `block` 规则） | 同一 IP 10 秒内对 `/admin`、`/api/`、`/search`、`/login`、`/comment` 超过 30 次 → 429 阻断 10 秒（`characteristics=["cf.colo.id","ip.src"]`；Cloudflare 免费套餐 `period` 只能 10 秒） |
 | 5 | 在 3 的基础上追加 WordPress/PHP 特征拦截 | 追加 `/wp-*`、`/wordpress` 前缀与 `*.php` 后缀；**仅当本站不是 WordPress/PHP 站点时选** |
-| 6 | Bot Fight Mode | 开启 Bot Fight Mode + JavaScript Detections（可能影响 RSS 阅读器 / API 客户端；不选它 cf-guard 仍会在 UAM 触发时自动联动 BFM） |
+| 6 | Bot Fight Mode | 开启 Bot Fight Mode + JavaScript Detections（可能影响 RSS 阅读器 / API 客户端；不选它 cf-guard 仍会在 UAM 触发时自动联动 BFM）。**反向可关**：面板「关闭 Bot Fight Mode」按钮或 `cf_hardening.py --bot-fight off`（幂等；关闭后第 6 项状态变回「未设置」，`hardening.json` 去掉 6） |
 
 推荐选择 `1,2,3,4`（默认）；可输入 `all` 或 `none`（跳过）。
 
@@ -178,6 +178,7 @@ sudo python3 /opt/cf-guard/cf_hardening.py --list                               
 sudo python3 /opt/cf-guard/cf_hardening.py --config /etc/cf-guard/config.toml --items 1,2,3,4 --dry-run  # 只预览
 sudo python3 /opt/cf-guard/cf_hardening.py --config /etc/cf-guard/config.toml --items 1,2,3,4            # 应用 / 补齐
 sudo python3 /opt/cf-guard/cf_hardening.py --config /etc/cf-guard/config.toml --remove                   # 只删 [cf-guard] 规则（不动 zone settings）
+sudo python3 /opt/cf-guard/cf_hardening.py --config /etc/cf-guard/config.toml --bot-fight off            # 关闭 Bot Fight Mode（第 6 项反向；on 为开启）
 ```
 
 非交互安装时：
@@ -297,7 +298,7 @@ http://127.0.0.1:8790
 - `GET /api/status`：配置 + 最近一次检查状态/指标（不含凭据内容）；
 - `POST /api/config`：校验白名单字段后原子写 `config.toml`（600）。必须带 `X-CF-Guard-Request: 1`，且 `Origin` 必须是 `--public-origin` 或与 `Host` 匹配的来源；
 - `GET /api/hardening`：加固项列表、上次选择（`hardening.json`）与各加固项在 Cloudflare 上的**实时状态**（applied / partial / missing / unknown，只读查询，不返回凭据）；
-- `POST /api/hardening`：`{"action": "preview"|"apply"|"remove", "items": ["1","2",…]}` —— 预览（dry-run）/ 应用所选加固项 / 删除 `[cf-guard]` 规则；与 `/api/config` 同样的 `X-CF-Guard-Request: 1` + Origin 校验，同一时刻只允许一个加固操作。
+- `POST /api/hardening`：`{"action": "preview"|"apply"|"remove"|"bot_off", "items": ["1","2",…]}` —— 预览（dry-run）/ 应用所选加固项 / 删除 `[cf-guard]` 规则 / 关闭 Bot Fight Mode（`bot_off`，第 6 项的反向操作，无需 `items`）；与 `/api/config` 同样的 `X-CF-Guard-Request: 1` + Origin 校验，同一时刻只允许一个加固操作。
 
 ### 远程访问方式 A：SSH 隧道（最简单）
 
@@ -324,7 +325,7 @@ ingress:
 2. 安装时加 `--public-origin https://guard.example.com`（或编辑 `/etc/cf-guard/web.env` 写入 `CF_GUARD_PUBLIC_ORIGIN=https://guard.example.com` 后 `sudo systemctl restart cf-guard-web.service`）；
 3. **不要**给 8790 端口做公网端口转发或 Nginx 裸反代；只让 Tunnel + Access 访问它。
 
-> 面板功能：自动/观察模式开关、Bot Fight Mode 联动开关、阈值滑块、修改后 TOML 预览、保存/重置/复制、30 秒自动刷新状态；底部「Cloudflare 防护加固」卡片可勾选加固项（1–6）、查看每项实时状态徽章（已满足 / 部分 / 未设置 / 未知）、「预览更改」（dry-run）、「应用所选」、「删除 [cf-guard] 规则」与刷新加固状态。有未保存修改时刷新不会覆盖表单。
+> 面板功能：自动/观察模式开关、Bot Fight Mode 联动开关、阈值滑块、修改后 TOML 预览、保存/重置/复制、30 秒自动刷新状态；底部「Cloudflare 防护加固」卡片可勾选加固项（1–6）、查看每项实时状态徽章（已满足 / 部分 / 未设置 / 未知）、「预览更改」（dry-run）、「应用所选」、「关闭 Bot Fight Mode」（第 6 项的反向操作）、「删除 [cf-guard] 规则」与刷新加固状态。有未保存修改时刷新不会覆盖表单。
 >
 > 注意：加固卡片的应用/删除会真实修改 Cloudflare 上的设置与规则，面板本身请务必只经 SSH 隧道、Cloudflare Tunnel + Access 或内网访问，不要暴露公网。
 
@@ -505,7 +506,7 @@ sudo rm -rf /opt/cf-guard /usr/local/bin/cf-guard
 git clone https://github.com/izyw/cf-guard.git
 cd cf-guard
 
-# 49 个单元测试（含 BFM 联动状态机、Cloudflare 加固规划/状态与 /api/hardening 端点，不访问网络）
+# 51 个单元测试（含 BFM 联动状态机、Cloudflare 加固规划/状态与 /api/hardening 端点，不访问网络）
 python3 -m unittest discover -s tests -v
 
 # 语法检查
@@ -541,7 +542,7 @@ cf-guard/
 └── README.md
 ```
 
-CI 在 Python 3.11、3.12、3.13 上运行同一套 49 个单元测试与语法检查。
+CI 在 Python 3.11、3.12、3.13 上运行同一套 51 个单元测试与语法检查。
 
 ---
 

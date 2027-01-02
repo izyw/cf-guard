@@ -51,7 +51,7 @@ ITEM_INFO = {
     "3": ("WAF 敏感路径拦截", "一条 block 规则：.env 变体、.git/.svn/.hg、phpmyadmin/pma/adminer、wp-login.php、xmlrpc.php、phpinfo、cgi-bin、actuator、server-status、_profiler、.config/gcloud、vendor/phpunit、云凭据 JSON 等"),
     "4": ("速率限制（限流）", "一条规则：同一 IP 10 秒内对 /admin、/api/、/search、/login、/comment 超过 30 次 → block（免费套餐 1 条额度；period 只能 10 秒）"),
     "5": ("在 [3] 基础上追加 WordPress/PHP 特征拦截", "追加 /wp-*、/wordpress 前缀与 *.php 后缀；仅当本站不是 WordPress/PHP 站点时选择"),
-    "6": ("Bot Fight Mode", "开启 Bot Fight Mode + JavaScript Detections（cf-guard 触发 UAM 时也会自动联动）；可能影响 RSS 阅读器 / API 客户端"),
+    "6": ("Bot Fight Mode", "开启 Bot Fight Mode + JavaScript Detections（cf-guard 触发 UAM 时也会自动联动）；可能影响 RSS 阅读器 / API 客户端。反向关闭：面板「关闭 Bot Fight Mode」或 --bot-fight off"),
 }
 RECOMMENDED = "1,2,3,4"
 
@@ -429,19 +429,30 @@ def ensure_rule(c: Cf, phase: str, spec: dict, label: str):
     return details, 0, 1
 
 
-def _bot_fight_item(c: Cf):
+def _bot_fight_item(c: Cf, enable: bool = True):
+    """检查/设置 Bot Fight Mode + JavaScript Detections（enable=False 为关闭）。"""
     code, data = c.req("GET", f"/zones/{c.zone_id}/bot_management")
     if code != 200 or not data.get("success"):
         return ([f"FAIL bot_management: HTTP {code}: {_err_text(data)}"], 0, 1)
     res = data.get("result") or {}
     fm, js = bool(res.get("fight_mode")), bool(res.get("enable_js"))
-    if fm and js:
-        return (["OK   Bot Fight Mode 与 JavaScript Detections 已开启"], 0, 0)
+    if enable:
+        if fm and js:
+            return (["OK   Bot Fight Mode 与 JavaScript Detections 已开启"], 0, 0)
+        if c.dry_run:
+            return ([f"WOULD PUT bot_management: fight_mode={fm} -> True, enable_js={js} -> True"], 1, 0)
+        code, data = c.req("PUT", f"/zones/{c.zone_id}/bot_management", {"fight_mode": True, "enable_js": True})
+        if code == 200 and data.get("success"):
+            return ([f"CHG  Bot Fight Mode 开启（原 fight_mode={fm}, enable_js={js}）"], 1, 0)
+        return ([f"FAIL bot_management: HTTP {code}: {_err_text(data)}"], 0, 1)
+    # enable=False：关闭（两个字段一起关；Cloudflare 要求 fight_mode 开启时 enable_js 必须为 true）
+    if not fm and not js:
+        return (["OK   Bot Fight Mode 已是关闭状态（无需改动）"], 0, 0)
     if c.dry_run:
-        return ([f"WOULD PUT bot_management: fight_mode={fm} -> True, enable_js={js} -> True"], 1, 0)
-    code, data = c.req("PUT", f"/zones/{c.zone_id}/bot_management", {"fight_mode": True, "enable_js": True})
+        return ([f"WOULD PUT bot_management: fight_mode={fm} -> False, enable_js={js} -> False"], 1, 0)
+    code, data = c.req("PUT", f"/zones/{c.zone_id}/bot_management", {"fight_mode": False, "enable_js": False})
     if code == 200 and data.get("success"):
-        return ([f"CHG  Bot Fight Mode 开启（原 fight_mode={fm}, enable_js={js}）"], 1, 0)
+        return ([f"CHG  Bot Fight Mode 关闭（原 fight_mode={fm}, enable_js={js}）"], 1, 0)
     return ([f"FAIL bot_management: HTTP {code}: {_err_text(data)}"], 0, 1)
 
 
@@ -521,6 +532,22 @@ def run_remove(auth: dict, zone_id: str, dry_run: bool = False) -> dict:
         total_failed += failed
     return {"zone_id": zone_id, "dry_run": dry_run, "results": results,
             "changed": total_changed, "failed": total_failed, "removed": True}
+
+
+def run_bot_fight(auth: dict, zone_id: str, enable: bool, dry_run: bool = False) -> dict:
+    """单独开启或关闭 Bot Fight Mode（enable=False 时用于撤销第 6 项；幂等）。"""
+    c = Cf(auth, zone_id, dry_run)
+    details, changed, failed = _bot_fight_item(c, enable=enable)
+    title = "Bot Fight Mode " + ("开启" if enable else "关闭")
+    return {
+        "zone_id": zone_id,
+        "dry_run": dry_run,
+        "items": ["6"] if enable else [],
+        "bot_fight_mode": enable,
+        "results": {"6": {"title": title, "details": details, "changed": changed, "failed": failed}},
+        "changed": changed,
+        "failed": failed,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -656,11 +683,11 @@ def print_result(res: dict) -> None:
               + ("（dry-run 未写入）" if res.get("dry_run") else ""))
 
 
-def write_state(state_path: Path, res: dict) -> None:
-    """记录上次选择（不写任何凭据）。下次安装默认沿用。"""
+def write_state(state_path: Path, res: dict, items=None) -> None:
+    """记录上次选择（不写任何凭据）。下次安装默认沿用。`items` 不为 None 时覆盖 res 自带的 items。"""
     try:
         state = {
-            "items": res.get("items") or [],
+            "items": (list(items) if items is not None else (res.get("items") or [])),
             "zone_id": res.get("zone_id"),
             "ts": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "changed": res.get("changed", 0),
@@ -676,6 +703,23 @@ def write_state(state_path: Path, res: dict) -> None:
         print(f"警告: 写入状态文件失败 {state_path}: {exc}", file=sys.stderr)
 
 
+def merge_state_items(state_path: Path, zone_id: str, res: dict, add=(), remove=()) -> None:
+    """在保留既有选择的前提下，增/减状态文件 items（用于获取 --bot-fight on/off 的开关）。"""
+    prev: dict = {}
+    try:
+        loaded = json.loads(state_path.read_text(encoding="utf-8"))
+        if isinstance(loaded, dict):
+            prev = loaded
+    except Exception:  # noqa: BLE001
+        prev = {}
+    items = [str(x) for x in (prev.get("items") or [])]
+    items = [x for x in items if x not in remove]
+    for x in add:
+        if x not in items:
+            items.append(x)
+    write_state(state_path, {"zone_id": prev.get("zone_id") or zone_id, **res}, items=items)
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="cf-guard 可选 Cloudflare 防护加固（幂等）")
     ap.add_argument("--config", default="/etc/cf-guard/config.toml", help="cf-guard 配置文件（读取 zone_id / credentials_file）")
@@ -684,6 +728,7 @@ def main(argv=None) -> int:
     ap.add_argument("--items", default="", help="加固项编号（逗号分隔，如 1,2,3,4；all；none）")
     ap.add_argument("--dry-run", action="store_true", help="只预览，不写入 Cloudflare")
     ap.add_argument("--remove", action="store_true", help="删除本脚本添加的 [cf-guard] 规则（不动 zone settings）")
+    ap.add_argument("--bot-fight", choices=("on", "off"), default="", help="单独开启/关闭 Bot Fight Mode（on=第 6 项，off=撤销第 6 项）")
     ap.add_argument("--list", action="store_true", help="列出加固项与说明")
     ap.add_argument("--json", action="store_true", help="输出 JSON 结果（便于脚本消费）")
     ap.add_argument("--state-file", default="", help="记录上次选择的 JSON 文件（默认 配置目录/hardening.json）")
@@ -714,8 +759,8 @@ def main(argv=None) -> int:
         print(str(exc), file=sys.stderr)
         return 2
 
-    if not args.remove and not items:
-        print("未选择任何加固项（--items 1,2,3,4 或 all；--list 查看说明）。跳过。")
+    if not args.remove and not args.bot_fight and not items:
+        print("未选择任何加固项（--items 1,2,3,4 或 all；--bot-fight on|off；--list 查看说明）。跳过。")
         return 0
 
     try:
@@ -723,6 +768,21 @@ def main(argv=None) -> int:
     except Exception as exc:  # noqa: BLE001
         print(f"读取凭据失败: {exc}", file=sys.stderr)
         return 2
+
+    state_path = Path(args.state_file) if args.state_file else (cfg_path.parent / "hardening.json")
+
+    if args.bot_fight:
+        res = run_bot_fight(auth, zone_id, enable=(args.bot_fight == "on"), dry_run=args.dry_run)
+        if args.json:
+            print(json.dumps(res, ensure_ascii=False))
+        else:
+            print_result(res)
+        if not args.dry_run:
+            if args.bot_fight == "on":
+                merge_state_items(state_path, zone_id, res, add=("6",))
+            else:
+                merge_state_items(state_path, zone_id, res, remove=("6",))
+        return 1 if res.get("failed") else 0
 
     res = run_remove(auth, zone_id, args.dry_run) if args.remove else run_hardening(auth, zone_id, items, args.dry_run)
 
@@ -732,7 +792,6 @@ def main(argv=None) -> int:
         print_result(res)
 
     if not args.dry_run and not args.remove:
-        state_path = Path(args.state_file) if args.state_file else (cfg_path.parent / "hardening.json")
         write_state(state_path, res)
 
     return 1 if res.get("failed") else 0

@@ -5,7 +5,7 @@ Serves the panel HTML and JSON endpoints:
   GET  /api/status     - config (writable guard settings) + latest guard state
   POST /api/config     - validate whitelisted guard settings and atomically write config.toml
   GET  /api/hardening  - optional Cloudflare hardening items + live per-item status
-  POST /api/hardening  - preview / apply / remove the hardening items (calls cf_hardening.py)
+  POST /api/hardening  - preview / apply / remove / bot_off the hardening items (calls cf_hardening.py)
 
 Designed to sit behind Cloudflare Tunnel + Cloudflare Access on
 your own HTTPS origin; binds 127.0.0.1 only and never returns credentials.
@@ -105,8 +105,8 @@ def validate_hardening_payload(mod, payload: dict) -> tuple[str, list[str]]:
     if not isinstance(payload, dict):
         raise ValidationError("请求体必须是 JSON 对象")
     action = payload.get("action")
-    if action not in ("preview", "apply", "remove"):
-        raise ValidationError("action 必须是 preview / apply / remove")
+    if action not in ("preview", "apply", "remove", "bot_off"):
+        raise ValidationError("action 必须是 preview / apply / remove / bot_off")
     raw = payload.get("items")
     if raw is None:
         raw = []
@@ -121,7 +121,7 @@ def validate_hardening_payload(mod, payload: dict) -> tuple[str, list[str]]:
             items.append(s)
     if action in ("preview", "apply") and not items:
         raise ValidationError("请至少选择一个加固项")
-    return action, ([] if action == "remove" else items)
+    return action, ([] if action in ("remove", "bot_off") else items)
 
 
 def render_config_toml(base: dict, new_guard: dict) -> str:
@@ -461,10 +461,17 @@ def make_handler():
             try:
                 if action == "remove":
                     res = mod.run_remove(auth, zone_id, dry_run=False)
+                elif action == "bot_off":
+                    res = mod.run_bot_fight(auth, zone_id, enable=False, dry_run=False)
                 else:
                     res = mod.run_hardening(auth, zone_id, items, dry_run=(action == "preview"))
                 if action == "apply":
                     mod.write_state(ROOT.config_path.parent / "hardening.json", res)
+                elif action == "bot_off":
+                    # 关闭第 6 项后，把 6 从“上次选择”里去掉（保留其余项）
+                    st = read_hardening_state(ROOT.config_path.parent / "hardening.json") or {}
+                    left = [str(x) for x in (st.get("items") or []) if str(x) != "6"]
+                    mod.write_state(ROOT.config_path.parent / "hardening.json", res, items=left)
                 buf = io.StringIO()
                 with contextlib.redirect_stdout(buf):
                     mod.print_result(res)

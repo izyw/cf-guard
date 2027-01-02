@@ -483,6 +483,7 @@
     <div class="hardening-actions">
       <button class="btn" id="hardeningPreviewBtn" type="button">预览更改</button>
       <button class="btn primary" id="hardeningApplyBtn" type="button">应用所选</button>
+      <button class="btn" id="hardeningBotOffBtn" type="button" title="把 Cloudflare 的 Bot Fight Mode 与 JavaScript Detections 关掉（第 6 项的反向操作）">关闭 Bot Fight Mode</button>
       <button class="btn" id="hardeningRemoveBtn" type="button">删除 [cf-guard] 规则</button>
       <button class="btn small" id="hardeningRefreshBtn" type="button">刷新加固状态</button>
     </div>
@@ -1008,7 +1009,7 @@
 
   function setHardeningBusy(on) {
     hardeningBusy = on;
-    for (const id of ["hardeningPreviewBtn", "hardeningApplyBtn", "hardeningRemoveBtn", "hardeningRefreshBtn"]) {
+    for (const id of ["hardeningPreviewBtn", "hardeningApplyBtn", "hardeningBotOffBtn", "hardeningRemoveBtn", "hardeningRefreshBtn"]) {
       $(id).disabled = on;
     }
     $("hardeningApplyBtn").textContent = on ? "调用 Cloudflare 中…" : "应用所选";
@@ -1016,7 +1017,7 @@
 
   async function postHardening(action, items) {
     const payload = { action };
-    if (action !== "remove") payload.items = items;
+    if (action === "preview" || action === "apply") payload.items = items;
     const res = await fetch("/api/hardening", {
       method: "POST",
       cache: "no-store",
@@ -1031,11 +1032,13 @@
   async function hardeningAction(action) {
     if (hardeningBusy) return;
     const items = hardeningSelected();
-    if (action !== "remove" && items.length === 0) {
+    const needItems = action === "preview" || action === "apply";
+    if (needItems && items.length === 0) {
       toast("请先勾选至少一个加固项", "err");
       return;
     }
     if (action === "apply" && !window.confirm("将对 Cloudflare 应用所选加固项（" + items.join(",") + "）。\n只改动列出的设置项与带 [cf-guard] 标记的规则；继续？")) return;
+    if (action === "bot_off" && !window.confirm("将关闭 Cloudflare 上的 Bot Fight Mode（fight_mode + enable_js）。\n只影响第 6 项，不改其它设置与规则；继续？")) return;
     if (action === "remove" && !window.confirm("将删除 Cloudflare 上带 [cf-guard] 标记的 WAF / 速率限制规则（不会改动其它规则与 zone 设置）。继续？")) return;
     setHardeningBusy(true);
     const out = $("hardeningOutput");
@@ -1046,6 +1049,7 @@
       const changed = d.changed ?? 0;
       const failed = d.failed ?? 0;
       if (action === "preview") toast("预览完成（未写入 Cloudflare）", "ok");
+      else if (action === "bot_off") toast(failed ? ("关闭失败，详见输出") : (changed ? "已关闭 Bot Fight Mode" : "Bot Fight Mode 本来就是关闭的"), failed ? "err" : "ok");
       else if (action === "remove") toast(failed ? ("删除完成，但有 " + failed + " 项失败，详见输出") : ("已删除 " + changed + " 条 [cf-guard] 规则"), failed ? "err" : "ok");
       else toast(failed ? ("已应用，但有 " + failed + " 项失败，详见输出") : ("已应用 · 变更 " + changed + " 处"), failed ? "err" : "ok");
       await fetchHardening();
@@ -1058,6 +1062,7 @@
 
   $("hardeningPreviewBtn").addEventListener("click", () => hardeningAction("preview"));
   $("hardeningApplyBtn").addEventListener("click", () => hardeningAction("apply"));
+  $("hardeningBotOffBtn").addEventListener("click", () => hardeningAction("bot_off"));
   $("hardeningRemoveBtn").addEventListener("click", () => hardeningAction("remove"));
   $("hardeningRefreshBtn").addEventListener("click", async () => {
     await fetchHardening();

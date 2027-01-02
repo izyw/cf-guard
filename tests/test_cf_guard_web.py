@@ -187,11 +187,36 @@ class HardeningApiTests(unittest.TestCase):
                 code, d = self._post("/api/hardening", payload)
                 self.assertEqual(code, 400, d)
 
+    def test_bot_off_action_disables_bot_fight_mode(self):
+        code, d = self._post("/api/hardening", {"action": "apply", "items": ["6"]})
+        self.assertEqual(code, 200)
+        self.assertEqual(d["failed"], 0)
+        self.assertEqual(self.fake.bot, {"fight_mode": True, "enable_js": True})
+        hf = json.loads((self.cfg.parent / "hardening.json").read_text(encoding="utf-8"))
+        self.assertIn("6", hf["items"])
+        # 关闭（第 6 项的反向操作）
+        code, d = self._post("/api/hardening", {"action": "bot_off"})
+        self.assertEqual(code, 200)
+        self.assertTrue(d["ok"])
+        self.assertEqual(d["action"], "bot_off")
+        self.assertEqual(d["changed"], 1)
+        self.assertEqual(d["failed"], 0)
+        self.assertEqual(self.fake.bot, {"fight_mode": False, "enable_js": False})
+        hf = json.loads((self.cfg.parent / "hardening.json").read_text(encoding="utf-8"))
+        self.assertNotIn("6", hf["items"])
+        _, st = self._get("/api/hardening")
+        self.assertEqual(st["state"]["6"]["status"], "missing")
+        # 再次关闭 → 已是关闭状态，0 变更
+        code, d = self._post("/api/hardening", {"action": "bot_off"})
+        self.assertEqual(code, 200)
+        self.assertEqual(d["changed"], 0)
+
     def test_validate_hardening_payload_unit(self):
         action, items = w.validate_hardening_payload(self.hmod, {"action": "preview", "items": ["2", "2", "1"]})
         self.assertEqual(action, "preview")
         self.assertEqual(items, ["2", "1"])
         self.assertEqual(w.validate_hardening_payload(self.hmod, {"action": "remove"}), ("remove", []))
+        self.assertEqual(w.validate_hardening_payload(self.hmod, {"action": "bot_off"}), ("bot_off", []))
 
 
 if __name__ == "__main__":

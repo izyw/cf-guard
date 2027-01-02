@@ -302,6 +302,32 @@ class HardeningTests(unittest.TestCase):
         self.assertLess(extra.index('".php"'), extra.index('"credentials.json"'))
         self.assertLess(len(extra), 4000)  # Cloudflare expression size limit headroom
 
+    def test_bot_fight_toggle_off_and_on(self):
+        fake = FakeCF()
+        h.cf.cf_request = fake.cf_request
+        # 已是关闭状态 → 关闭操作无变更
+        res0 = h.run_bot_fight(AUTH, ZONE, enable=False)
+        self.assertEqual((res0["changed"], res0["failed"]), (0, 0))
+        # 开
+        res1 = h.run_bot_fight(AUTH, ZONE, enable=True)
+        self.assertEqual(res1["changed"], 1)
+        self.assertEqual(fake.bot, {"fight_mode": True, "enable_js": True})
+        # dry-run 关闭不写入
+        res_d = h.run_bot_fight(AUTH, ZONE, enable=False, dry_run=True)
+        self.assertEqual(res_d["changed"], 1)
+        self.assertTrue(fake.bot["fight_mode"])
+        # 关（真正写入）
+        res2 = h.run_bot_fight(AUTH, ZONE, enable=False)
+        self.assertEqual(res2["changed"], 1)
+        self.assertEqual(fake.bot, {"fight_mode": False, "enable_js": False})
+        # 再关 → 幂等无变更
+        res3 = h.run_bot_fight(AUTH, ZONE, enable=False)
+        self.assertEqual(res3["changed"], 0)
+        # 关闭后 inspect 第 6 项为 missing；再开恢复 applied
+        self.assertEqual(h.inspect_zone(AUTH, ZONE)["6"]["status"], "missing")
+        h.run_bot_fight(AUTH, ZONE, enable=True)
+        self.assertEqual(h.inspect_zone(AUTH, ZONE)["6"]["status"], "applied")
+
     def test_norm_whitespace(self):
         self.assertEqual(h._norm("(a or b)"), h._norm("(a  or\n b )"))
 
