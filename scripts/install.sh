@@ -29,6 +29,8 @@ CREDS_FILE=""
 EMAIL=""
 API_KEY=""
 PUBLIC_ORIGIN=""
+CF_HARDENING=""
+CF_HARDENING_DRY_RUN=0
 
 usage() {
   cat <<'EOF'
@@ -52,6 +54,20 @@ cf-guard 安装 / 升级脚本
   --force                覆盖已有 config.toml / cloudflare.ini（会备份）
   --no-systemd           不安装 systemd 单元（用于打包/测试）
                          使用自定义目录时必须加此参数
+
+Cloudflare 防护加固（安装时交互选择；下面的选项用于非交互指定）:
+  --cf-hardening ITEMS   应用到该 zone 的加固项（编号逗号分隔，如 1,2,3,4）
+                         1 HTTPS/TLS 基线（Always Use HTTPS / Automatic HTTPS Rewrites / TLS 1.2+ / TLS 1.3）
+                         2 HSTS + nosniff 安全头
+                         3 WAF 敏感路径拦截（.env/.git/phpmyadmin/wp-login.php 等，一条 block 规则）
+                         4 速率限制（/admin /api/ /search /login /comment，30 次/10 秒/IP）
+                         5 在 3 基础上追加 WordPress/PHP 特征拦截（仅非 WordPress/PHP 站点）
+                         6 Bot Fight Mode（可能影响 RSS 阅读器 / API 客户端）
+                         也可用 all / none
+  --cf-hardening-dry-run 只预览加固计划（不写入 Cloudflare）
+  --no-cf-hardening      跳过加固（等同 --cf-hardening none）
+  说明：加固是幂等的——先读后写、只增改带 [cf-guard] 标记的规则，不覆盖你已有的规则；
+        重复运行只补齐差异；撤销我们加的规则：cf_hardening.py --config … --remove
 
 高级 / 测试:
   --lib-dir DIR          程序目录（默认 /opt/cf-guard）
@@ -77,6 +93,9 @@ while [[ $# -gt 0 ]]; do
     --email)            EMAIL="${2:-}"; shift 2 ;;
     --api-key)          API_KEY="${2:-}"; shift 2 ;;
     --public-origin)    PUBLIC_ORIGIN="${2:-}"; shift 2 ;;
+    --cf-hardening)     CF_HARDENING="${2:-}"; shift 2 ;;
+    --cf-hardening-dry-run) CF_HARDENING_DRY_RUN=1; shift ;;
+    --no-cf-hardening)  CF_HARDENING="none"; shift ;;
     --lib-dir)          LIB_DIR="${2:-}"; shift 2 ;;
     --config-dir)       CONFIG_DIR="${2:-}"; shift 2 ;;
     --state-dir)        STATE_DIR="${2:-}"; shift 2 ;;
@@ -113,7 +132,8 @@ for p in "$LIB_DIR" "$CONFIG_DIR" "$STATE_DIR" "$BIN_DIR"; do
 done
 
 [[ -f "$REPO_DIR/config.example.toml" ]] || die "找不到仓库文件 $REPO_DIR/config.example.toml"
-[[ -f "$REPO_DIR/cf_guard.py" && -f "$REPO_DIR/cf_guard_web.py" && -f "$REPO_DIR/web/index.html" ]] || \
+[[ -f "$REPO_DIR/cf_guard.py" && -f "$REPO_DIR/cf_guard_web.py" && -f "$REPO_DIR/web/index.html" ]] && \
+  [[ -f "$REPO_DIR/scripts/cf_hardening.py" ]] || \
   die "仓库文件不完整，请从完整仓库目录运行此脚本"
 
 CONFIG_FILE="$CONFIG_DIR/config.toml"
@@ -168,6 +188,7 @@ install -d -m 0700 "$CONFIG_DIR" "$STATE_DIR"
 
 install -m 0755 "$REPO_DIR/cf_guard.py" "$LIB_DIR/cf_guard.py"
 install -m 0755 "$REPO_DIR/cf_guard_web.py" "$LIB_DIR/cf_guard_web.py"
+install -m 0755 "$REPO_DIR/scripts/cf_hardening.py" "$LIB_DIR/cf_hardening.py"
 install -m 0644 "$REPO_DIR/web/index.html" "$LIB_DIR/web/index.html"
 ln -sfn "$LIB_DIR/cf_guard.py" "$BIN_DIR/cf-guard"
 
@@ -259,6 +280,72 @@ PY
   rm -f "$VERIFY_OUT"
 fi
 
+# ---------- 可选：Cloudflare 防护加固（幂等；可重复运行，也可用 --remove 撤销我们加的规则）----------
+HARDENING_STATE="$CONFIG_DIR/hardening.json"
+LAST_HARDENING=""
+if [[ -f "$HARDENING_STATE" ]]; then
+  LAST_HARDENING="$("$PYTHON_BIN" - "$HARDENING_STATE" <<'PY' || true
+import json, sys
+try:
+    d = json.load(open(sys.argv[1], encoding="utf-8"))
+    print(",".join(str(x) for x in (d.get("items") or [])))
+except Exception:
+    print("")
+PY
+)"
+fi
+hardening_args=(--config "$CONFIG_FILE" --state-file "$HARDENING_STATE")
+[[ "$CF_HARDENING_DRY_RUN" -eq 1 ]] && hardening_args+=(--dry-run)
+
+run_hardening() {   # $1 = items（编号 CSV 或 all）
+  if "$PYTHON_BIN" "$LIB_DIR/cf_hardening.py" "${hardening_args[@]}" --items "$1"; then
+    return 0
+  fi
+  warn "部分 Cloudflare 加固项未完成（详见上方输出）；本地服务安装不受影响"
+  warn "修正权限/额度后重跑安装脚本即可（幂等），或手动执行："
+  warn "  $PYTHON_BIN $LIB_DIR/cf_hardening.py --config $CONFIG_FILE --items $1"
+  return 1
+}
+
+if [[ "$CF_HARDENING" == "none" || "$CF_HARDENING" == "0" ]]; then
+  info "已跳过 Cloudflare 防护加固（none）"
+elif [[ -n "$CF_HARDENING" ]]; then
+  info "应用 Cloudflare 防护加固：$CF_HARDENING"
+  run_hardening "$CF_HARDENING" || true
+elif [[ -t 0 ]]; then
+  echo
+  echo "==== Cloudflare 防护加固（可选；幂等，可重复运行或撤销）===="
+  "$PYTHON_BIN" "$LIB_DIR/cf_hardening.py" --list
+  echo
+  DEFAULT_SEL="${LAST_HARDENING:-1,2,3,4}"
+  read -r -p "选择要应用的编号（如 1,2,3,4；all / none）[默认 $DEFAULT_SEL]: " HARDEN_SEL || HARDEN_SEL=""
+  HARDEN_SEL="${HARDEN_SEL:-$DEFAULT_SEL}"
+  case "$HARDEN_SEL" in
+    none|N|n|no|No|NO|0)
+      info "已跳过 Cloudflare 防护加固"
+      ;;
+    *)
+      echo "→ 预览（--dry-run，不写入 Cloudflare）："
+      if "$PYTHON_BIN" "$LIB_DIR/cf_hardening.py" --config "$CONFIG_FILE" --state-file "$HARDENING_STATE" --items "$HARDEN_SEL" --dry-run; then
+        if [[ "$CF_HARDENING_DRY_RUN" -eq 1 ]]; then
+          info "已按 --cf-hardening-dry-run 只做预览，未写入 Cloudflare"
+        else
+          read -r -p "确认把以上变更应用到 Cloudflare？[y/N] " CONFIRM_HARDEN || CONFIRM_HARDEN=""
+          if [[ "$CONFIRM_HARDEN" =~ ^[Yy]$ ]]; then
+            run_hardening "$HARDEN_SEL" || true
+          else
+            info "已取消加固（之后可重跑安装脚本，或用 cf_hardening.py 手动执行）"
+          fi
+        fi
+      else
+        warn "加固预览失败（凭据权限 / 网络？）；已跳过，可稍后重跑安装脚本"
+      fi
+      ;;
+  esac
+else
+  info "非交互环境且未指定 --cf-hardening：跳过 Cloudflare 加固（可加 --cf-hardening 1,2,3,4 或 --no-cf-hardening）"
+fi
+
 # systemd 安装 / 启动
 if [[ "$DO_SYSTEMD" -eq 1 ]]; then
   command -v systemctl >/dev/null 2>&1 || die "找不到 systemctl；无 systemd 的环境请加 --no-systemd"
@@ -305,6 +392,12 @@ cat <<EOF
  状态目录  : $STATE_DIR（700，state.json 600）
  CLI       : $BIN_DIR/cf-guard
  Web 面板  : http://127.0.0.1:8790（只监听本机；$([[ "$WITH_WEB" -eq 1 ]] && echo "已安装" || echo "已跳过 --no-web")）
+ 加固记录  : $CONFIG_DIR/hardening.json（记录上次选择的加固项与最近一次结果）
+
+ Cloudflare 防护加固（可随时重跑或撤销）：
+   sudo python3 $LIB_DIR/cf_hardening.py --config $CONFIG_FILE --items 1,2,3,4
+   sudo python3 $LIB_DIR/cf_hardening.py --config $CONFIG_FILE --items 1,2,3,4 --dry-run
+   sudo python3 $LIB_DIR/cf_hardening.py --config $CONFIG_FILE --remove   # 只删 [cf-guard] 标记的规则
 
  常用命令：
    sudo $BIN_DIR/cf-guard --status-metrics

@@ -281,6 +281,23 @@
   .toast.ok { border-color: rgba(66,217,154,.35); color: #c8f7e2; }
   .toast.err { border-color: rgba(255,125,134,.38); color: #ffd0d3; }
 
+  /* Cloudflare hardening card */
+  .hardening-list { display: grid; gap: 8px; margin-top: 2px; }
+  .hardening-item {
+    display: flex; align-items: flex-start; gap: 11px; padding: 10px 12px;
+    border: 1px solid var(--line); border-radius: 12px; background: rgba(6, 11, 22, .32);
+    cursor: pointer; transition: border-color .2s ease;
+  }
+  .hardening-item:hover { border-color: var(--line-strong); }
+  .hardening-item input[type="checkbox"] { margin: 3px 0 0; width: 15px; height: 15px; flex: 0 0 auto; accent-color: #5b9dff; }
+  .hardening-item .hi-copy { flex: 1; min-width: 0; }
+  .hardening-item .hi-copy b { display: block; font-size: 13px; font-weight: 650; }
+  .hardening-item .hi-copy p { margin: 2px 0 0; font-size: 12px; color: var(--muted); line-height: 1.55; }
+  .hardening-item .hi-badge { flex: 0 0 auto; margin-top: 1px; }
+  .hardening-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+  .hardening-meta { margin: 10px 0 0; font-size: 11.5px; color: var(--dim); line-height: 1.6; }
+  #hardeningOutput { margin-top: 12px; white-space: pre-wrap; word-break: break-word; max-height: 300px; overflow: auto; }
+
   @media (max-width: 980px) {
     .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .hero-title { font-size: 25px; }
@@ -453,6 +470,25 @@
       <p style="margin:10px 0 0;color:var(--dim);font-size:11.5px;">保存由后端校验、原子写入 `/etc/cf-guard/config.toml`（权限 600），`cf-guard.timer` 会在下一分钟（≤60 秒）内按新配置运行。</p>
     </div>
   </details>
+
+  <section class="card settings" id="hardeningSection" aria-labelledby="hardeningTitle">
+    <div class="section-head">
+      <div>
+        <h2 id="hardeningTitle">Cloudflare 防护加固</h2>
+        <p>把推荐的 Cloudflare 设置与规则应用到本 zone（幂等）：HTTPS/TLS 基线、HSTS、WAF 敏感路径拦截、速率限制等。只改动列出的设置项与带 <code>[cf-guard]</code> 标记的规则，不动已有的其它规则、DNS 与 SSL 模式。</p>
+      </div>
+      <span class="section-tag">Hardening</span>
+    </div>
+    <div class="hardening-list" id="hardeningItems"></div>
+    <div class="hardening-actions">
+      <button class="btn" id="hardeningPreviewBtn" type="button">预览更改</button>
+      <button class="btn primary" id="hardeningApplyBtn" type="button">应用所选</button>
+      <button class="btn" id="hardeningRemoveBtn" type="button">删除 [cf-guard] 规则</button>
+      <button class="btn small" id="hardeningRefreshBtn" type="button">刷新加固状态</button>
+    </div>
+    <p class="hardening-meta" id="hardeningMeta">正在读取 Cloudflare 加固状态…</p>
+    <pre id="hardeningOutput" hidden></pre>
+  </section>
 
   <footer>
     <span>数据来源：cf-guard · <code>/var/lib/cf-guard/state.json</code> · <code>/etc/cf-guard/config.toml</code></span>
@@ -894,16 +930,152 @@
     toast("已还原为当前线上配置，未保存修改已丢弃", "ok");
   }
 
+  // ---------------- Cloudflare 防护加固（/api/hardening） ----------------
+  const HARDENING_BADGE = {
+    applied: ["green", "已满足"],
+    partial: ["amber", "部分"],
+    missing: ["neutral", "未设置"],
+    unknown: ["neutral", "未知"]
+  };
+  let hardeningInfo = null;
+  let hardeningBusy = false;
+
+  function hardeningSelected() {
+    return Array.from(document.querySelectorAll("#hardeningItems input[data-item]:checked")).map((el) => el.dataset.item);
+  }
+
+  function renderHardening() {
+    const box = $("hardeningItems");
+    const meta = $("hardeningMeta");
+    if (!hardeningInfo) return;
+    box.textContent = "";
+    for (const it of hardeningInfo.items || []) {
+      const row = document.createElement("label");
+      row.className = "hardening-item";
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.dataset.item = it.id;
+      cb.checked = (hardeningInfo.selection || []).includes(it.id);
+      const copy = document.createElement("span");
+      copy.className = "hi-copy";
+      const b = document.createElement("b");
+      b.textContent = it.id + " · " + it.title;
+      const p = document.createElement("p");
+      p.textContent = it.desc;
+      copy.appendChild(b);
+      copy.appendChild(p);
+      const st = (hardeningInfo.state || {})[it.id] || { status: "unknown", detail: "" };
+      const bi = HARDENING_BADGE[st.status] || HARDENING_BADGE.unknown;
+      const badge = document.createElement("span");
+      badge.className = "hi-badge badge " + bi[0];
+      badge.textContent = bi[1];
+      badge.title = st.detail || "";
+      row.appendChild(cb);
+      row.appendChild(copy);
+      row.appendChild(badge);
+      if (st.detail) row.title = st.detail;
+      box.appendChild(row);
+    }
+    const parts = [];
+    if (hardeningInfo.zone_id) parts.push("Zone " + hardeningInfo.zone_id);
+    const last = hardeningInfo.last;
+    if (last && last.ts) {
+      parts.push("上次应用 " + ((last.items || []).join(",") || "—") + "（" + fmtTime(last.ts) + " · 变更 " + (last.changed ?? 0) + " · 失败 " + (last.failed ?? 0) + "）");
+    } else {
+      parts.push("尚未从安装脚本或面板应用过加固（默认推荐 1,2,3,4）");
+    }
+    if (hardeningInfo.state_error) parts.push("状态读取失败：" + hardeningInfo.state_error);
+    meta.textContent = parts.join(" · ");
+  }
+
+  async function fetchHardening() {
+    const meta = $("hardeningMeta");
+    try {
+      const res = await fetch("/api/hardening", { cache: "no-store", headers: { "Accept": "application/json" } });
+      const d = await res.json().catch(() => ({ ok: false, error: "响应不是 JSON" }));
+      if (!res.ok || !d.ok) throw new Error(d.error || ("HTTP " + res.status));
+      if (d.available === false) {
+        $("hardeningItems").textContent = "";
+        meta.textContent = d.error || "cf_hardening.py 未安装（请重新运行安装脚本升级）";
+        return;
+      }
+      hardeningInfo = d;
+      renderHardening();
+    } catch (err) {
+      meta.textContent = "读取 Cloudflare 加固状态失败：" + err.message;
+    }
+  }
+
+  function setHardeningBusy(on) {
+    hardeningBusy = on;
+    for (const id of ["hardeningPreviewBtn", "hardeningApplyBtn", "hardeningRemoveBtn", "hardeningRefreshBtn"]) {
+      $(id).disabled = on;
+    }
+    $("hardeningApplyBtn").textContent = on ? "调用 Cloudflare 中…" : "应用所选";
+  }
+
+  async function postHardening(action, items) {
+    const payload = { action };
+    if (action !== "remove") payload.items = items;
+    const res = await fetch("/api/hardening", {
+      method: "POST",
+      cache: "no-store",
+      headers: { "Content-Type": "application/json", "X-CF-Guard-Request": "1" },
+      body: JSON.stringify(payload)
+    });
+    const d = await res.json().catch(() => ({ ok: false, error: "响应不是 JSON" }));
+    if (!res.ok || !d.ok) throw new Error(d.error || ("HTTP " + res.status));
+    return d;
+  }
+
+  async function hardeningAction(action) {
+    if (hardeningBusy) return;
+    const items = hardeningSelected();
+    if (action !== "remove" && items.length === 0) {
+      toast("请先勾选至少一个加固项", "err");
+      return;
+    }
+    if (action === "apply" && !window.confirm("将对 Cloudflare 应用所选加固项（" + items.join(",") + "）。\n只改动列出的设置项与带 [cf-guard] 标记的规则；继续？")) return;
+    if (action === "remove" && !window.confirm("将删除 Cloudflare 上带 [cf-guard] 标记的 WAF / 速率限制规则（不会改动其它规则与 zone 设置）。继续？")) return;
+    setHardeningBusy(true);
+    const out = $("hardeningOutput");
+    try {
+      const d = await postHardening(action, items);
+      out.hidden = false;
+      out.textContent = d.text || "";
+      const changed = d.changed ?? 0;
+      const failed = d.failed ?? 0;
+      if (action === "preview") toast("预览完成（未写入 Cloudflare）", "ok");
+      else if (action === "remove") toast(failed ? ("删除完成，但有 " + failed + " 项失败，详见输出") : ("已删除 " + changed + " 条 [cf-guard] 规则"), failed ? "err" : "ok");
+      else toast(failed ? ("已应用，但有 " + failed + " 项失败，详见输出") : ("已应用 · 变更 " + changed + " 处"), failed ? "err" : "ok");
+      await fetchHardening();
+    } catch (err) {
+      toast((action === "preview" ? "预览" : "操作") + "失败：" + err.message, "err");
+    } finally {
+      setHardeningBusy(false);
+    }
+  }
+
+  $("hardeningPreviewBtn").addEventListener("click", () => hardeningAction("preview"));
+  $("hardeningApplyBtn").addEventListener("click", () => hardeningAction("apply"));
+  $("hardeningRemoveBtn").addEventListener("click", () => hardeningAction("remove"));
+  $("hardeningRefreshBtn").addEventListener("click", async () => {
+    await fetchHardening();
+    toast("加固状态已刷新", "ok");
+  });
+
   buildControls();
   $("applyBtn").addEventListener("click", saveConfig);
   $("copyBtn").addEventListener("click", copyToml);
   $("resetBtn").addEventListener("click", resetForm);
   $("refreshBtn").addEventListener("click", async () => {
     await fetchStatus(!dirty);
+    await fetchHardening();
     if (!dirty) toast("状态已刷新", "ok");
   });
 
   fetchStatus(true);
+  fetchHardening();
   setInterval(() => {
     if (!dirty && document.visibilityState === "visible") fetchStatus(false);
   }, 30000);

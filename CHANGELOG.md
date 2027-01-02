@@ -1,5 +1,16 @@
 # Changelog
 
+## v1.1.0 — 2027-01-02
+
+Optional Cloudflare hardening (install-time), idempotent installer, and Web panel controls for hardening.
+
+- **Optional Cloudflare hardening** (`scripts/cf_hardening.py`, also installed as `/opt/cf-guard/cf_hardening.py`): six items — (1) HTTPS/TLS baseline (`always_use_https`, `automatic_https_rewrites`, `min_tls_version=1.2`, `tls_1_3`), (2) HSTS + `nosniff` security header, (3) WAF custom rule blocking sensitive probe paths (`.env*` variants, `.git/.svn/.hg`, `/phpmyadmin`, `/wp-login.php`, `/xmlrpc.php`, `/phpinfo`, `/cgi-bin`, `/actuator`, `/server-status`, `/_profiler`, `/.config/gcloud`, `/vendor/phpunit`, cloud credential JSON files…), (4) rate limiting rule (30 req / 10 s per IP on `/admin`, `/api/`, `/search`, `/login`, `/comment`), (5) extra WordPress/PHP probes (`/wp-*`, `/wordpress`, `*.php`; only for non-WP/PHP sites), (6) Bot Fight Mode + JavaScript Detections. Uses Cloudflare expressions that are actually supported (`lower`/`starts_with`/`ends_with`, no `contains()`), respects Free-plan limits (`period=10`, `characteristics=[cf.colo.id, ip.src]`, one rule per phase) and never replaces rules it does not own.
+- **Safe & idempotent by design**: read-before-write (satisfied settings/rules are left alone), only modifies the listed zone settings and rules whose description starts with `[cf-guard]`, never touches DNS / `ssl` mode / `security_level` / other rules, quota or permission failures are reported without aborting the install, `--dry-run` previews without writing, `--remove` deletes only `[cf-guard]` rules. Last selection is stored in `/etc/cf-guard/hardening.json` (600, no credentials).
+- **Installer** (`scripts/install.sh`): after credential verification it offers the hardening items interactively (default `1,2,3,4`, previewed with `--dry-run` before confirmation, `none` skips); non-interactive flags `--cf-hardening ITEMS`, `--cf-hardening-dry-run`, `--no-cf-hardening`. Rerunning the installer after any interruption keeps existing config/credentials, recognises already-applied items (0 changes) and completes the remaining steps.
+- **Web panel** (`cf_guard_web.py` + `web/index.html`): new "Cloudflare 防护加固" card with checkboxes for items 1–6, live per-item status badges (applied / partial / missing / unknown), **Preview changes** (dry-run), **Apply selected**, **Remove [cf-guard] rules**, refresh, and full text output. New endpoints `GET /api/hardening` (items + saved selection + live status) and `POST /api/hardening` (`preview` / `apply` / `remove`), guarded by the same `X-CF-Guard-Request: 1` + Origin checks and a single-flight lock; credentials are never returned to the browser.
+- Docs/FAQ: token permission `Zone → Zone WAF → Edit` for items 3/4/5, quota/permission/rollback troubleshooting, security notes.
+- Tests: 49 unit tests (hardening planning/idempotency/remove, zone inspection states, `/api/hardening` HTTP tests with a fake Cloudflare API, payload validation); CI syntax checks include the new files.
+
 ## v1.0.0 — 2026-12-27
 
 First public release.

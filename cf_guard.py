@@ -28,7 +28,7 @@ import urllib.request
 from pathlib import Path
 
 API_BASE = "https://api.cloudflare.com/client/v4"
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 DEFAULT_CONFIG = Path("/etc/cf-guard/config.toml")
 ALLOWED_MODES = {"off", "essentially_off", "low", "medium", "high", "under_attack"}
 

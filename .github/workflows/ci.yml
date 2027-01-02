@@ -25,5 +25,5 @@ jobs:
         run: python -m unittest discover -s tests -v
       - name: Syntax check
         run: |
-          python -m py_compile cf_guard.py cf_guard_web.py scripts/simulate_attack.py tests/test_cf_guard.py tests/test_cf_guard_web.py
+          python -m py_compile cf_guard.py cf_guard_web.py scripts/cf_hardening.py scripts/simulate_attack.py tests/test_cf_guard.py tests/test_cf_guard_web.py tests/test_cf_hardening.py
           bash -n scripts/install.sh

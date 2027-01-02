@@ -66,6 +66,7 @@ Cloudflare Dashboard → 右上角头像 → **My Profile → API Tokens → Cre
 | **Zone → Zone Settings → Edit** | 读取/修改 `security_level`（Under Attack Mode） |
 | **Zone → Analytics → Read** | 查询 GraphQL `httpRequestsAdaptiveGroups` 流量指标 |
 | **Zone → Bot Management → Edit** | 读取 Bot Fight Mode；启用自动联动时需要修改 `fight_mode` / `enable_js`（若准备关闭 BFM 联动，可只加 Read） |
+| **Zone → Zone WAF → Edit** | 仅当安装时选择 Cloudflare 加固项 3/4/5（自定义 WAF 规则 / 速率限制）或随后运行 `cf_hardening.py` 时需要 |
 
 - **Zone Resources** 选择 `Include → Specific zone → 你的域名`，做到最小权限；
 - 保存后复制生成的 token（只显示一次）；
@@ -84,7 +85,8 @@ sudo ./scripts/install.sh --public-origin https://guard.example.com
 脚本会交互式询问：
 
 1. **Cloudflare Zone ID**；
-2. **Cloudflare API Token**（输入时不回显）。
+2. **Cloudflare API Token**（输入时不回显）；
+3. 凭据验证通过后，列出可选的 **Cloudflare 防护加固项**（HTTPS/TLS 基线、HSTS、WAF 敏感路径拦截、速率限制等，见下文第 5 节）：默认推荐 `1,2,3,4`，先预览（`--dry-run`）再确认应用，也可以 `none` 跳过。
 
 `--public-origin` 是给 Web 面板用的“浏览器地址栏中的准确源站”，比如 `https://guard.example.com`；不用 Web 面板可加 `--no-web`。
 
@@ -106,8 +108,10 @@ sudo ./scripts/install.sh \
 - 生成 `/etc/cf-guard/config.toml`（**默认 `dry_run = true`，安全只观察**）和 `/etc/cf-guard/cloudflare.ini`（权限 600）；
 - 创建状态目录 `/var/lib/cf-guard/`（700）；
 - 调用 Cloudflare API 验证 Zone ID 与 Token 权限（失败则不启动服务）；
+- **可选**：按你的选择应用 Cloudflare 防护加固（先预览再确认，幂等；见第 5 节）；
 - 安装 systemd 单位并启用 `cf-guard.timer`（每分钟运行）和 `cf-guard-web.service`（仅监听 `127.0.0.1:8790`）；
 - 已存在 `/etc/cf-guard/config.toml` 时**保留原配置只升级代码/页面/unit**；需要重写配置加 `--force`（旧配置自动备份）。
+- **全程幂等**：任意时刻中断（SSH 断开 / Ctrl+C）后重新运行同一条命令即可继续——已有配置与凭据会保留，已应用的加固项会被识别为已满足，systemd 单元重复安装无副作用。
 
 其他选项看 `sudo ./scripts/install.sh --help`。常用：
 
@@ -121,6 +125,9 @@ sudo ./scripts/install.sh \
 | `--no-web` | 不安装、不启动 Web 面板 |
 | `--no-start` | 安装 systemd unit 但不 enable/start |
 | `--skip-verify` | 跳过安装后的 Cloudflare API 验证（离线/测试） |
+| `--cf-hardening ITEMS` | 非交互指定 Cloudflare 加固项（如 `1,2,3,4`、`all`、`none`；见第 5 节） |
+| `--cf-hardening-dry-run` | 只预览加固计划，不写入 Cloudflare |
+| `--no-cf-hardening` | 跳过加固（等同 `--cf-hardening none`） |
 | `--force` | 覆盖已有 `config.toml` / `cloudflare.ini`（自动备份） |
 | `--no-systemd` | 不安装 systemd（配合自定义目录做打包/测试） |
 
@@ -136,6 +143,53 @@ curl -fsS http://127.0.0.1:8790/api/status | python3 -m json.tool
 ```
 
 `cf-guard.timer` 启用后约 1 分钟内会有第一次 `check` 日志（JSON Lines，`event=check`）。
+
+### 5. Cloudflare 防护加固（可选，安装过程中选择）
+
+安装脚本在验证凭据之后、安装 systemd 单元之前，会问你要不要顺手给这个 zone 加一组推荐的 Cloudflare 防护（**先 `--dry-run` 预览，确认后才写入**）：
+
+| 编号 | 加固项 | 内容 |
+|---|---|---|
+| 1 | HTTPS / TLS 基线 | `always_use_https=on`、`automatic_https_rewrites=on`、`min_tls_version=1.2`、`tls_1_3=on`（已是 `zrt` 时不降级） |
+| 2 | HSTS + nosniff | `security_header`：HSTS `max-age=31536000` + `includeSubDomains` + `nosniff`，不启用 `preload`；已有更长 `max-age` / 已开 `preload` 时保留不降级 |
+| 3 | WAF 敏感路径拦截（一条 `block` 规则） | 对 `lower(http.request.uri.path)` 用 `starts_with` / `ends_with`：`/.env*` 变体、`/.git`、`/.svn`、`/.hg`、`/.ds_store`、`/.aws`、`/.config/gcloud`、`/phpmyadmin`、`/pma`、`/adminer`、`/wp-login.php`、`/xmlrpc.php`、`/phpinfo`、`/_profiler`、`/_environment`、`/cgi-bin`、`/actuator`、`/server-status`、`/vendor/phpunit`、`credentials.json`、`service-account.json`、`-sa.json`、`adminsdk.json`、`key.json` 等 |
+| 4 | 速率限制（一条 `block` 规则） | 同一 IP 10 秒内对 `/admin`、`/api/`、`/search`、`/login`、`/comment` 超过 30 次 → 429 阻断 10 秒（`characteristics=["cf.colo.id","ip.src"]`；Cloudflare 免费套餐 `period` 只能 10 秒） |
+| 5 | 在 3 的基础上追加 WordPress/PHP 特征拦截 | 追加 `/wp-*`、`/wordpress` 前缀与 `*.php` 后缀；**仅当本站不是 WordPress/PHP 站点时选** |
+| 6 | Bot Fight Mode | 开启 Bot Fight Mode + JavaScript Detections（可能影响 RSS 阅读器 / API 客户端；不选它 cf-guard 仍会在 UAM 触发时自动联动 BFM） |
+
+推荐选择 `1,2,3,4`（默认）；可输入 `all` 或 `none`（跳过）。
+
+> 装好之后也可以随时在 **Web 面板**底部的「Cloudflare 防护加固」卡片里勾选加固项、查看每项实时状态（已满足 / 部分 / 未设置）、预览、应用或删除 `[cf-guard]` 规则 —— 见下文「网页面板」。
+
+安全性与幂等（为什么可以放心重复运行）：
+
+- **只读后写**：每个设置/规则先 GET 当前值，已满足目标就不写；第二次运行通常显示 `变更 0 处`。
+- **只动自己标记的规则**：WAF 自定义规则与速率限制规则的 description 以 `[cf-guard]` 开头；更新/删除只针对这些规则，你原本已有的规则原样保留、不被覆盖。
+- **不越界**：不改 DNS、不改 `ssl` 模式（需源站证书匹配，要改请在控制台）、不改 `security_level`、不碰缓存/重定向规则。
+- **额度满了不硬来**：Cloudflare Free 的自定义 WAF 规则与速率限制各只有 1 条额度——zone 里已有一条不是 `[cf-guard]` 的规则时，新增会失败并提示你先去控制台合并/删除；脚本不会替换它。
+- **失败不阻断安装**：权限不足或某项失败只在末尾警告（`cf_hardening.py` 返回 1），本地服务照样装好；补好权限后重跑安装脚本或跑 `cf_hardening.py` 即可补齐。
+- **中断可续**：安装脚本任意时刻被打断（SSH 断开、Ctrl+C），重新执行 `sudo ./scripts/install.sh` 即会保留已有配置/凭据，继续做验证、加固（已应用的项识别为已满足，不重复写）与 systemd 安装。
+- 上次选择记录在 `/etc/cf-guard/hardening.json`（600，不含凭据），下次运行安装脚本会把它作为默认值；`--dry-run` 不写它。
+
+手动运行 / 调整 / 撤销：
+
+```bash
+sudo python3 /opt/cf-guard/cf_hardening.py --list                                  # 列出加固项
+sudo python3 /opt/cf-guard/cf_hardening.py --config /etc/cf-guard/config.toml --items 1,2,3,4 --dry-run  # 只预览
+sudo python3 /opt/cf-guard/cf_hardening.py --config /etc/cf-guard/config.toml --items 1,2,3,4            # 应用 / 补齐
+sudo python3 /opt/cf-guard/cf_hardening.py --config /etc/cf-guard/config.toml --remove                   # 只删 [cf-guard] 规则（不动 zone settings）
+```
+
+非交互安装时：
+
+```bash
+sudo ./scripts/install.sh --zone-id … --api-token-file /root/cf-token --cf-hardening 1,2,3,4
+sudo ./scripts/install.sh --cf-hardening-dry-run      # 只预览加固（配合 --cf-hardening）
+sudo ./scripts/install.sh --no-cf-hardening           # 跳过加固
+```
+
+> 所需权限：项 1/2 用 `Zone Settings: Edit`；项 3/4/5 需要 `Zone → Zone WAF → Edit`；项 6 需要 `Zone → Bot Management → Edit`。
+> 只做 UAM 自动守护、不选加固项（也没有 `Zone WAF` 权限）时，安装与运行完全不受影响。
 
 ---
 
@@ -241,7 +295,9 @@ http://127.0.0.1:8790
 
 - `GET /`：静态面板页面（`/opt/cf-guard/web/index.html`）；
 - `GET /api/status`：配置 + 最近一次检查状态/指标（不含凭据内容）；
-- `POST /api/config`：校验白名单字段后原子写 `config.toml`（600）。必须带 `X-CF-Guard-Request: 1`，且 `Origin` 必须是 `--public-origin` 或与 `Host` 匹配的来源。
+- `POST /api/config`：校验白名单字段后原子写 `config.toml`（600）。必须带 `X-CF-Guard-Request: 1`，且 `Origin` 必须是 `--public-origin` 或与 `Host` 匹配的来源；
+- `GET /api/hardening`：加固项列表、上次选择（`hardening.json`）与各加固项在 Cloudflare 上的**实时状态**（applied / partial / missing / unknown，只读查询，不返回凭据）；
+- `POST /api/hardening`：`{"action": "preview"|"apply"|"remove", "items": ["1","2",…]}` —— 预览（dry-run）/ 应用所选加固项 / 删除 `[cf-guard]` 规则；与 `/api/config` 同样的 `X-CF-Guard-Request: 1` + Origin 校验，同一时刻只允许一个加固操作。
 
 ### 远程访问方式 A：SSH 隧道（最简单）
 
@@ -268,7 +324,9 @@ ingress:
 2. 安装时加 `--public-origin https://guard.example.com`（或编辑 `/etc/cf-guard/web.env` 写入 `CF_GUARD_PUBLIC_ORIGIN=https://guard.example.com` 后 `sudo systemctl restart cf-guard-web.service`）；
 3. **不要**给 8790 端口做公网端口转发或 Nginx 裸反代；只让 Tunnel + Access 访问它。
 
-> 面板功能：自动/观察模式开关、Bot Fight Mode 联动开关、阈值滑块、修改后 TOML 预览、保存/重置/复制、30 秒自动刷新状态。有未保存修改时刷新不会覆盖表单。
+> 面板功能：自动/观察模式开关、Bot Fight Mode 联动开关、阈值滑块、修改后 TOML 预览、保存/重置/复制、30 秒自动刷新状态；底部「Cloudflare 防护加固」卡片可勾选加固项（1–6）、查看每项实时状态徽章（已满足 / 部分 / 未设置 / 未知）、「预览更改」（dry-run）、「应用所选」、「删除 [cf-guard] 规则」与刷新加固状态。有未保存修改时刷新不会覆盖表单。
+>
+> 注意：加固卡片的应用/删除会真实修改 Cloudflare 上的设置与规则，面板本身请务必只经 SSH 隧道、Cloudflare Tunnel + Access 或内网访问，不要暴露公网。
 
 ---
 
@@ -359,7 +417,7 @@ git pull
 sudo ./scripts/install.sh            # 保留 /etc/cf-guard 配置与凭据
 ```
 
-脚本会替换 `/opt/cf-guard/` 下的代码/页面、更新 systemd 单位并重启 Web 服务。若要重新生成凭证/配置：`sudo ./scripts/install.sh --force`（会先备份旧文件）。
+脚本会替换 `/opt/cf-guard/` 下的代码/页面、更新 systemd 单位并重启 Web 服务；如果你之前应用过 Cloudflare 加固，会再次列出加固项（默认沿用上次选择），回车即可补齐差异或重跑 `cf_hardening.py`。若要重新生成凭证/配置：`sudo ./scripts/install.sh --force`（会先备份旧文件）。
 
 ### 卸载
 
@@ -386,12 +444,19 @@ sudo rm -rf /opt/cf-guard /usr/local/bin/cf-guard
 按顺序检查：
 
 1. `--zone-id` 是 32 位十六进制，不是域名、不是 Account ID；
-2. Token 权限包含 `Zone → Zone Settings → Edit`、`Zone → Analytics → Read`、`Zone → Bot Management → Edit`（或 Read）；
+2. Token 权限包含 `Zone → Zone Settings → Edit`、`Zone → Analytics → Read`、`Zone → Bot Management → Edit`（或 Read）；要应用加固项 3/4/5 还需 `Zone → Zone WAF → Edit`；
 3. Token 的 Zone Resources 包含这个域名；
 4. Token 没被撤销/过期；凭证文件是 `api_token = "..."` 且没有 BOM/多余字符；
 5. 手动验证：`sudo cf-guard --status-metrics` 看具体错误。
 
 如果只是排查安装，可先 `--skip-verify`，但服务在凭据修正前不会正常工作。
+
+**加固项报权限不足 / 额度已满 / 想撤销**
+
+- `FAIL … HTTP 400: 9106: Authentication failed` / `403` / `10000`：Token 缺少对应权限 —— 项 1/2 要 `Zone Settings: Edit`；项 3/4/5 要 `Zone → Zone WAF → Edit`；项 6 要 `Zone → Bot Management → Edit`。改好 Token 后重跑 `install.sh` 或 `cf_hardening.py --config … --items …`（幂等，已完成的项不会重复写）即可补齐；本地服务安装不受影响。
+- 新增 WAF/速率限制规则失败，错误里提到 quota / 额度：Cloudflare **Free 套餐自定义 WAF 规则与速率限制各只有 1 条额度**。如果 zone 里已有一条不是 `[cf-guard]` 标记的规则，脚本不会替换它；请到 Cloudflare 控制台（Security → WAF）删除/合并那条规则后重跑，或跳过该项。
+- 想撤销：`sudo python3 /opt/cf-guard/cf_hardening.py --config /etc/cf-guard/config.toml --remove` 只删除带 `[cf-guard]` 标记的 WAF / 速率限制规则；zone settings（HTTPS/HSTS 等）请在控制台手动改回（或参考 `--dry-run` 输出里的原值）。
+- `--dry-run` 显示 `WOULD ADD` 但实际应用失败：多半是额度问题（Free 1 条已被占用）或 Token 缺 `Zone WAF:Edit`，看实际错误内容。
 
 **不需要 Bot Fight Mode，但它读取为 `未知` 或没有自动开启**
 
@@ -426,9 +491,10 @@ sudo rm -rf /opt/cf-guard /usr/local/bin/cf-guard
 ## 安全说明
 
 - 仓库不含任何真实域名、Zone ID、IP、Token、Cookie 或用户数据；示例统一使用保留域名 `example.com` 与占位符（如 `0123...cdef`）。
-- 凭据保存在 `/etc/cf-guard/cloudflare.ini`（600），配置文件 `config.toml`（600），状态 `state.json`（600）；Web 后端只读配置/状态并返回非敏感字段，不会返回凭据；
+- 凭据保存在 `/etc/cf-guard/cloudflare.ini`（600），配置文件 `config.toml`（600），状态 `state.json`（600）；Web 后端从不向浏览器或日志返回凭据内容（`/api/hardening` 端点会读取该凭据文件调用 Cloudflare API，与 `cf_guard.py` 相同）；
 - 服务以 root 运行以写入状态和调用 `systemctl` 管理的本机配置，但启用了 systemd 沙箱（`ProtectSystem=strict`、`NoNewPrivileges`、`RestrictAddressFamilies`、空 `CapabilityBoundingSet` 等）；
 - **请优先使用 scoped API Token**，按 Zone 限定权限与资源；如果曾把 Global Key 写进脚本/仓库/截图，立即到 Cloudflare 轮换；
+- 可选加固 `cf_hardening.py` 只写 README 第 5 节列出的 zone settings 与 description 以 `[cf-guard]` 开头的规则；不改 DNS / `ssl` 模式 / `security_level`，不动其它规则；`/etc/cf-guard/hardening.json`（600）只记录所选编号与结果，不含凭据；`--remove` 只删除 `[cf-guard]` 规则；
 - 如果发现安全问题，请通过本仓库 GitHub Security Advisories 私下报告，不要直接公开 issue。
 
 ---
@@ -439,11 +505,11 @@ sudo rm -rf /opt/cf-guard /usr/local/bin/cf-guard
 git clone https://github.com/izyw/cf-guard.git
 cd cf-guard
 
-# 29 个单元测试（含 BFM 联动状态机，不访问网络）
+# 49 个单元测试（含 BFM 联动状态机、Cloudflare 加固规划/状态与 /api/hardening 端点，不访问网络）
 python3 -m unittest discover -s tests -v
 
 # 语法检查
-python3 -m py_compile cf_guard.py cf_guard_web.py scripts/simulate_attack.py tests/test_cf_guard.py tests/test_cf_guard_web.py
+python3 -m py_compile cf_guard.py cf_guard_web.py scripts/cf_hardening.py scripts/simulate_attack.py tests/test_cf_guard.py tests/test_cf_guard_web.py tests/test_cf_hardening.py
 bash -n scripts/install.sh
 
 # 本地起一个隔离 Web 后端（示例，使用临时/已有配置）
@@ -463,17 +529,19 @@ cf-guard/
 │   ├── cf-guard.timer
 │   └── cf-guard-web.service
 ├── scripts/
-│   ├── install.sh              # 安装/升级脚本
+│   ├── install.sh              # 安装/升级脚本（交互式；含可选 Cloudflare 加固步骤）
+│   ├── cf_hardening.py         # 可选 Cloudflare 防护加固（幂等，安装脚本调用 / 可单独运行）
 │   └── simulate_attack.py      # 阈值/攻击规模仿真（无网络）
 ├── tests/
 │   ├── test_cf_guard.py
-│   └── test_cf_guard_web.py
+│   ├── test_cf_guard_web.py
+│   └── test_cf_hardening.py
 ├── .github/workflows/ci.yml    # Python 3.11/3.12/3.13 单测
 ├── LICENSE (MIT)
 └── README.md
 ```
 
-CI 在 Python 3.11、3.12、3.13 上运行同一套 29 个单元测试与语法检查。
+CI 在 Python 3.11、3.12、3.13 上运行同一套 49 个单元测试与语法检查。
 
 ---
 
@@ -481,13 +549,14 @@ CI 在 Python 3.11、3.12、3.13 上运行同一套 29 个单元测试与语法�
 
 `cf-guard` is a small self-hosted daemon that watches Cloudflare HTTP analytics and automatically enables **Under Attack Mode** (and optionally **Bot Fight Mode + JavaScript Detections**) when origin request volume or 5xx ratio exceeds your thresholds. It restores the previous settings afterwards, respects manual changes, and defaults to a safe `dry_run` mode.
 
-Requirements: Linux + systemd, Python 3.11+ (stdlib only), a Cloudflare zone on any plan. Recommended API token permissions: `Zone → Zone Settings → Edit`, `Zone → Analytics → Read`, `Zone → Bot Management → Edit`.
+Requirements: Linux + systemd, Python 3.11+ (stdlib only), a Cloudflare zone on any plan. Recommended API token permissions: `Zone → Zone Settings → Edit`, `Zone → Analytics → Read`, `Zone → Bot Management → Edit`; add `Zone → Zone WAF → Edit` if you pick the optional hardening items 3/4/5 during install.
 
 ```bash
 git clone https://github.com/izyw/cf-guard.git
 cd cf-guard
 sudo ./scripts/install.sh --public-origin https://guard.example.com
-# interactive prompts: Zone ID + API token
+# interactive prompts: Zone ID + API token, then optional Cloudflare hardening (1,2,3,4 recommended, previewed first)
+# non-interactive: add --cf-hardening 1,2,3,4 (or none)
 # then edit /etc/cf-guard/config.toml: set dry_run = false after observing logs
 ```
 

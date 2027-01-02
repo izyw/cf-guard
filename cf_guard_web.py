@@ -1,20 +1,29 @@
 #!/usr/bin/env python3
 """Loopback-only web backend for the cf-guard settings panel.
 
-Serves the panel HTML and two JSON endpoints:
-  GET  /api/status  - config (writable guard settings) + latest guard state
-  POST /api/config  - validate whitelisted guard settings and atomically write config.toml
+Serves the panel HTML and JSON endpoints:
+  GET  /api/status     - config (writable guard settings) + latest guard state
+  POST /api/config     - validate whitelisted guard settings and atomically write config.toml
+  GET  /api/hardening  - optional Cloudflare hardening items + live per-item status
+  POST /api/hardening  - preview / apply / remove the hardening items (calls cf_hardening.py)
 
 Designed to sit behind Cloudflare Tunnel + Cloudflare Access on
-your own HTTPS origin; binds 127.0.0.1 only and never serves credentials.
+your own HTTPS origin; binds 127.0.0.1 only and never returns credentials.
+The hardening endpoints read the configured credentials file to call the
+Cloudflare API (same file/credentials cf_guard.py uses), but never send its
+contents to the browser or logs.
 """
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
+import importlib.util
+import io
 import json
 import os
 import tempfile
+import threading
 import tomllib
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -66,6 +75,53 @@ DEFAULTS = {
 
 class ValidationError(ValueError):
     pass
+
+
+# 同一时刻只允许一个加固操作（POST /api/hardening）在调用 Cloudflare API
+HARDENING_LOCK = threading.Lock()
+
+
+def load_hardening_module():
+    """加载 cf_hardening.py（安装布局同目录，或仓库的 scripts/ 下）；找不到返回 None。"""
+    here = Path(__file__).resolve().parent
+    for cand in (here / "cf_hardening.py", here / "scripts" / "cf_hardening.py"):
+        if cand.is_file():
+            spec = importlib.util.spec_from_file_location("cf_hardening", cand)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            return mod
+    return None
+
+
+def read_hardening_state(path: Path):
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except Exception:
+        return None
+
+
+def validate_hardening_payload(mod, payload: dict) -> tuple[str, list[str]]:
+    if not isinstance(payload, dict):
+        raise ValidationError("请求体必须是 JSON 对象")
+    action = payload.get("action")
+    if action not in ("preview", "apply", "remove"):
+        raise ValidationError("action 必须是 preview / apply / remove")
+    raw = payload.get("items")
+    if raw is None:
+        raw = []
+    if not isinstance(raw, list):
+        raise ValidationError("items 必须是数组")
+    items: list[str] = []
+    for x in raw:
+        s = str(x).strip()
+        if s not in mod.ITEM_INFO:
+            raise ValidationError(f"未知加固项: {s}")
+        if s not in items:
+            items.append(s)
+    if action in ("preview", "apply") and not items:
+        raise ValidationError("请至少选择一个加固项")
+    return action, ([] if action == "remove" else items)
 
 
 def render_config_toml(base: dict, new_guard: dict) -> str:
@@ -222,6 +278,8 @@ def make_handler():
                 self.send_html()
             elif path == "/api/status":
                 self.get_status()
+            elif path == "/api/hardening":
+                self.get_hardening()
             elif path == "/favicon.ico":
                 self.send_response(204)
                 self.send_header("Content-Length", "0")
@@ -271,6 +329,41 @@ def make_handler():
             except Exception as exc:
                 self.send_json(500, {"ok": False, "error": f"读取状态失败: {exc}"})
 
+        def get_hardening(self):
+            """GET /api/hardening：加固项列表 + 上次选择 + Cloudflare 实时状态（只读）。"""
+            mod = load_hardening_module()
+            if mod is None:
+                self.send_json(200, {"ok": True, "available": False,
+                                     "error": "cf_hardening.py 未安装（请重新运行安装脚本升级到含加固功能的版本）"})
+                return
+            try:
+                base, _ = read_config(ROOT.config_path)
+            except Exception as exc:
+                self.send_json(500, {"ok": False, "error": f"读取配置失败: {exc}"})
+                return
+            cf_cfg = base.get("cloudflare") or {}
+            zone_id = str(cf_cfg.get("zone_id") or "")
+            cred = Path(str(cf_cfg.get("credentials_file") or "/etc/cf-guard/cloudflare.ini"))
+            last = read_hardening_state(ROOT.config_path.parent / "hardening.json")
+            recommended = mod.parse_items(mod.RECOMMENDED)
+            sel = last.get("items") if isinstance(last, dict) and isinstance(last.get("items"), list) and last.get("items") else recommended
+            out = {
+                "ok": True,
+                "available": True,
+                "zone_id": zone_id,
+                "items": [{"id": k, "title": v[0], "desc": v[1]} for k, v in mod.ITEM_INFO.items()],
+                "recommended": recommended,
+                "selection": sel,
+                "last": last,
+                "state": {},
+            }
+            try:
+                auth = mod.cf.load_auth(cred)
+                out["state"] = mod.inspect_zone(auth, zone_id)
+            except Exception as exc:
+                out["state_error"] = str(exc)
+            self.send_json(200, out)
+
         def _origin_ok(self) -> bool:
             if self.headers.get("X-CF-Guard-Request") != "1":
                 return False
@@ -286,7 +379,7 @@ def make_handler():
 
         def do_POST(self):
             path = urllib.parse.urlsplit(self.path).path
-            if path != "/api/config":
+            if path not in ("/api/config", "/api/hardening"):
                 self.send_json(404, {"ok": False, "error": "not found"})
                 return
             if not self._origin_ok():
@@ -301,6 +394,16 @@ def make_handler():
                 return
             try:
                 payload = json.loads(self.rfile.read(length).decode("utf-8"))
+            except Exception as exc:
+                self.send_json(400, {"ok": False, "error": f"请求体不是合法 JSON: {exc}"})
+                return
+            if path == "/api/config":
+                self.post_config(payload)
+            else:
+                self.post_hardening(payload)
+
+        def post_config(self, payload):
+            try:
                 base, _ = read_config(ROOT.config_path)
                 guard = validate_guard_payload(base, payload)
                 text = render_config_toml(base, guard)
@@ -329,6 +432,74 @@ def make_handler():
             except Exception as exc:
                 print(f"POST /api/config failed: {exc}", flush=True)
                 self.send_json(500, {"ok": False, "error": f"保存失败: {exc}"})
+
+        def post_hardening(self, payload):
+            """POST /api/hardening：preview（dry-run）、apply（写入 Cloudflare）或 remove（删 [cf-guard] 规则）。"""
+            mod = load_hardening_module()
+            if mod is None:
+                self.send_json(400, {"ok": False, "error": "cf_hardening.py 未安装（请重新运行安装脚本升级到含加固功能的版本）"})
+                return
+            try:
+                action, items = validate_hardening_payload(mod, payload)
+            except ValidationError as exc:
+                self.send_json(400, {"ok": False, "error": str(exc)})
+                return
+            try:
+                base, _ = read_config(ROOT.config_path)
+                cf_cfg = base.get("cloudflare") or {}
+                zone_id = str(cf_cfg.get("zone_id") or "")
+                if not zone_id:
+                    raise ValidationError("配置缺少 cloudflare.zone_id")
+                cred = Path(str(cf_cfg.get("credentials_file") or "/etc/cf-guard/cloudflare.ini"))
+                auth = mod.cf.load_auth(cred)
+            except Exception as exc:
+                self.send_json(400, {"ok": False, "error": f"读取配置或凭据失败: {exc}"})
+                return
+            if not HARDENING_LOCK.acquire(timeout=300):
+                self.send_json(409, {"ok": False, "error": "另一次加固操作仍在进行，请稍后重试"})
+                return
+            try:
+                if action == "remove":
+                    res = mod.run_remove(auth, zone_id, dry_run=False)
+                else:
+                    res = mod.run_hardening(auth, zone_id, items, dry_run=(action == "preview"))
+                if action == "apply":
+                    mod.write_state(ROOT.config_path.parent / "hardening.json", res)
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    mod.print_result(res)
+                text = buf.getvalue()
+                print(
+                    json.dumps(
+                        {
+                            "ts": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+                            "event": "hardening_" + action,
+                            "zone_id": zone_id,
+                            "items": items,
+                            "changed": res.get("changed", 0),
+                            "failed": res.get("failed", 0),
+                        },
+                        ensure_ascii=False,
+                    ),
+                    flush=True,
+                )
+                self.send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "action": action,
+                        "items": items,
+                        "result": res,
+                        "text": text,
+                        "changed": res.get("changed", 0),
+                        "failed": res.get("failed", 0),
+                    },
+                )
+            except Exception as exc:
+                print(f"POST /api/hardening failed: {exc}", flush=True)
+                self.send_json(500, {"ok": False, "error": f"应用失败: {exc}"})
+            finally:
+                HARDENING_LOCK.release()
 
     return Handler
 
